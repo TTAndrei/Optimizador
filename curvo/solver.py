@@ -33,6 +33,12 @@ CPU float64, y la respuesta es la misma (ver `tests/test_curvo_gpu.py`).
 Con `turbulento=True` se acopla Spalart-Allmaras (`turbulencia.py`): el momento
 pasa a difundir con `nu + nu_t` y se transporta `nu_tilde` con el mismo esquema,
 con Euler atras siempre porque tiene que ser positiva.
+
+Y encima de SA, `transicion` (`transicion.py`) con `transicion="gamma_retheta"`:
+una intermitencia que modula produccion y destruccion de SA para que
+la capa limite no sea turbulenta desde el borde de ataque. Corre **antes** que SA
+dentro del paso, con la velocidad ya corregida y la `nu_t` del paso anterior, y
+le pasa a `avanzar_sa` los factores y la vorticidad que ya ha calculado.
 """
 
 from __future__ import annotations
@@ -45,6 +51,7 @@ from . import conveccion as cv
 from . import fuerzas as fz
 from . import operadores as op
 from . import proyeccion as pr
+from . import transicion as tr
 from . import turbulencia as tu
 from .metrica import Metrica
 
@@ -96,6 +103,7 @@ class Solver:
     def __init__(self, X, Y, info, nu=None, u_inf=1.0, alfa=0.0, dt=2e-3,
                  xp=np, dtype=np.float64, bdf2=False, correcciones=1,
                  correcciones_p=1, turbulento=False, nu_tilde_inf=3.0,
+                 transicion="none", tu_inf=0.1,
                  cronometro=False, recalibrar=RECALIBRAR):
         self.xp = xp
         self.dtype = np.dtype(dtype)
@@ -120,7 +128,8 @@ class Solver:
         # Conteos de ciclos por etapa, uno por iteracion externa. `None` = se
         # comprueba el residuo. Los rellena el primer paso comprobado.
         self.recalibrar = recalibrar
-        self.fijos = {"momento": None, "presion": None, "sa": None}
+        self.fijos = {"momento": None, "presion": None, "sa": None,
+                      "transicion": None}
 
         a = np.radians(self.alfa)
         self.U = self.u_inf * float(np.cos(a))
@@ -134,6 +143,11 @@ class Solver:
         self.sis_p = pr.sistema_presion(self.met, self.bc_p, self.corte)
 
         self.turbulento = turbulento
+        if transicion not in tr.MODELOS:
+            raise ValueError("transicion: %r no esta en %r"
+                             % (transicion, tr.MODELOS))
+        self.transicion = transicion if turbulento else "none"
+        self.tu_inf = float(tu_inf)
         if turbulento:
             # `nu_tilde` de corriente libre: 3 nu es el valor estandar del modelo
             # para flujo externo.
@@ -141,6 +155,13 @@ class Solver:
             self.bc_sa = dict(oeste=None, este=None, sur=0.0,
                               norte=self.nu_tilde_inf)
             self.d_pared = tu.distancia_a_pared(self.met, info)
+        if self.transicion == "gamma_retheta":
+            # Pared con flujo nulo (`sur=None`), no Dirichlet como `nu_tilde`:
+            # ni `gamma` ni `Re_theta_t` tienen valor de pared en el modelo.
+            self.rethetat_inf = float(tr.re_theta_t(self.tu_inf, 0.0))
+            self.bc_gamma = dict(oeste=None, este=None, sur=None, norte=1.0)
+            self.bc_ret = dict(oeste=None, este=None, sur=None,
+                               norte=self.rethetat_inf)
 
         self.arrancar()
 
@@ -170,6 +191,14 @@ class Solver:
             self.nu_t = tu.viscosidad_turbulenta(self.nu_tilde, self.nu, xp)
         else:
             self.nu_t = None
+        self.gamma = self.rethetat = self.gamma_eff = None
+        if self.transicion == "gamma_retheta":
+            # `gamma = 1` de arranque, no 0: la produccion va como `sqrt(gamma)`
+            # y desde cero no tendria de que tirar. El campo baja solo donde el
+            # modelo dice que la capa es laminar.
+            self.gamma = xp.ones_like(met.J)
+            self.rethetat = xp.full_like(met.J, self.rethetat_inf)
+            self.gamma_eff = self.gamma
 
     # ------------------------------------------------------------------
     def _marca(self, nombre, t0):
@@ -240,6 +269,19 @@ class Solver:
         if reloj is not None:
             reloj = self._marca("presion", reloj)
 
+        factores, om, info_tr = None, None, None
+        if self.transicion == "gamma_retheta":
+            self.gamma, self.rethetat, factores, info_tr = tr.avanzar(
+                met, self.gamma, self.rethetat, self.u, self.v,
+                self.m_xi, self.m_eta, self.d_pared, self.nu, self.nu_t,
+                self.dt, self.bc_u, self.bc_v, self.bc_gamma, self.bc_ret,
+                self.tu_inf, self.corte, fijos=fijos["transicion"],
+                activo=self.corte_cpu)
+            om = info_tr["om"]
+            self.gamma_eff = info_tr["gamma_eff"]
+            if reloj is not None:
+                reloj = self._marca("transicion", reloj)
+
         if self.turbulento:
             # Euler atras siempre: `nu_tilde` tiene que ser positiva y ningun
             # metodo multipaso de orden > 1 es incondicionalmente monotono.
@@ -247,7 +289,7 @@ class Solver:
                 met, self.nu_tilde, self.u, self.v, self.m_xi, self.m_eta,
                 self.d_pared, self.nu, self.dt, self.bc_u, self.bc_v,
                 self.bc_sa, self.corte, fijos=fijos["sa"],
-                activo=self.corte_cpu)
+                activo=self.corte_cpu, factores=factores, om=om)
             if reloj is not None:
                 reloj = self._marca("turbulencia", reloj)
 
@@ -262,6 +304,8 @@ class Solver:
             self.fijos["presion"] = info["vciclos"]
             if self.turbulento:
                 self.fijos["sa"] = info_sa["vciclos"]
+            if info_tr is not None:
+                self.fijos["transicion"] = info_tr["vciclos"]
 
         self.paso_n += 1
         return info
@@ -333,7 +377,13 @@ class Solver:
         return float(xp.max(xp.abs(d) / xp.maximum(esc, 1e-30)))
 
     def campos(self):
-        """Los campos en CPU y en float64, para dibujar o guardar."""
+        """Los campos en CPU y en float64, para dibujar o guardar.
+
+        Lo que exista: `nu_t` solo con `turbulento`, y `gamma`/`rethetat` solo
+        con el modelo de transicion de dos ecuaciones.
+        """
         def baja(a):
             return np.asarray(a.get() if self.xp is not np else a, dtype=float)
-        return {n: baja(getattr(self, n)) for n in ("u", "v", "p")}
+        nombres = ("u", "v", "p", "nu_t", "gamma", "rethetat", "gamma_eff")
+        return {n: baja(getattr(self, n)) for n in nombres
+                if getattr(self, n, None) is not None}

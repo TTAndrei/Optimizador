@@ -1,0 +1,38 @@
+=== analizar sa 21:50:09 ===
+OK sa
+=== analizar sabc 21:52:11 ===
+OK sabc
+=== analizar gr_n5 21:54:11 ===
+OK gr_n5
+=== analizar gr_n9 21:56:22 ===
+OK gr_n9
+=== comparar ===
+| | SA | SA-BC Tu 0.371 | $\gamma$-Re$_\theta$ Tu 0.371 | $\gamma$-Re$_\theta$ Tu 0.070 | XFOIL N5 | XFOIL N9 |
+|---|---|---|---|---|---|---|
+| Cl | 0.49843 | 0.56569 | 0.57977 | 0.57769 | 0.60260 | 0.61410 |
+| Cd | 0.019313 | 0.017366 | 0.017688 | 0.018381 | 0.016800 | 0.016740 |
+| Cd presion | 0.007567 | 0.011876 | 0.011604 | 0.012716 | 0.007660 | 0.008430 |
+| Cd viscoso | 0.011745 | 0.005490 | 0.006084 | 0.005665 | 0.009140 | 0.008310 |
+| Cm | -0.007918 | 0.004444 | 0.006939 | 0.007488 | -0.006400 | -0.007700 |
+
+Error frente al XFOIL del Ncrit equivalente (%):
+
+| | SA | SA-BC Tu 0.371 | $\gamma$-Re$_\theta$ Tu 0.371 | $\gamma$-Re$_\theta$ Tu 0.070 |
+|---|---|---|---|---|
+| Cl | -17.3 | -6.1 | -3.8 | -5.9 |
+| Cd | +15.0 | +3.4 | +5.3 | +9.8 |
+| Cd presion | -1.2 | +55.0 | +51.5 | +50.8 |
+| Cd viscoso | +28.5 | -39.9 | -33.4 | -31.8 |
+| Cm | +23.7 | -169.4 | -208.4 | -197.3 |
+
+Transicion (x/c del extrados) y coste:
+
+| | SA | SA-BC Tu 0.371 | $\gamma$-Re$_\theta$ Tu 0.371 | $\gamma$-Re$_\theta$ Tu 0.070 | XFOIL N5 | XFOIL N9 |
+|---|---|---|---|---|---|---|
+| x_tr por max(gamma) = 0.5 | nan | 0.2977 | 0.0000 | 0.0000 | 0.2678 | 0.3656 |
+| x_tr por max(nu_t/nu) = 1 | 0.0782 | 0.4319 | 0.3648 | 0.4319 | 0.2678 | 0.3656 |
+| x_tr por minimo de Cf | 0.9411 | 0.3246 | 0.2977 | 0.2977 | 0.2678 | 0.3656 |
+| gamma medio en la pared | nan | 0.0001 | 0.0367 | 0.0368 | -- | -- |
+| ms/paso (con volcado) | 51.10 | 58.09 | 86.94 | 81.82 | -- | -- |
+
+figuras en /home/ttandrei/Proyectos/Optimizador/Optimizador/validacion/v6_transicion_naca0012/figuras

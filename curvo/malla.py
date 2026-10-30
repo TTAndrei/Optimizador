@@ -294,7 +294,79 @@ La cola es geometria inventada. `info["cola_rel"]` lleva su longitud en cuerdas
 y `calidad()` avisa cuando pasa de AVISOS["cola_rel"], porque una base gruesa
 compra la malla a cambio de un cuerpo falso (gap 1.1e-2 -> cola de 4.4 % de
 cuerda) y eso hay que verlo, no descubrirlo en las fuerzas.
+
+Con BASE_RECTA la cola ya no es cuerpo: es solo el andamio sobre el que se
+construye la malla de la base real (ver BASE_RECTA), y queda como cuerpo solo
+cuando la base es demasiado gruesa (GAP_RECTA_MAX).
 """
+
+BASE_RECTA = True
+"""Malla la base plana REAL del borde de salida romo, sin cola inventada.
+
+Por que la marcha sola no puede: en la union base-corte el fluido tiene 90 grados
+**concavos** a cada lado. Las lineas eta de la base (+x) y del corte (-y)
+convergen y la marcha hiperbolica es inestable ahi; cada arreglo local (bisectriz
+forzada, disipacion ampliada o consistente con el angulo, volumen escalado,
+relajar el nodo) se medio y cambia un fallo por otro. Con el volumen escalado
+llegaba a J>0 en todas las celdas **con la columna de esquina atravesando el
+cuerpo**: pajaritas, que es por lo que existe `jacobiano_de_esquina`.
+
+Lo que funciona, en tres piezas:
+
+1. **Andamio**: la malla con cola de siempre, pero con la estela arrancando a
+   K_ESTELA_BASE veces el espaciado de la base (no a `ds_te`, que es 25 veces
+   mayor y deja un salto de espaciado en la esquina) y con la base a
+   PASO_BASE veces `dn_pared`.
+2. **Parche**: en un entorno de L_PARCHE gaps de cada semibase, j=0 pasa a ser la
+   base real y la estela desde su punto medio; j=1 es el desplazamiento normal
+   exacto (dn de pared, y+ intacto; por la bisectriz y 1/cos en la esquina
+   concava); el interior se resuelve con **Winslow**, con P de la distribucion
+   de j=0 y Q del andamio. Winslow no pliega en un parche casi isotropo, y con
+   los espaciados igualados la base lo es (aspecto ~2). Los intentos anteriores
+   con elipticas fallaban por aspecto 25-770, no por el metodo.
+3. **Reespaciado**: cada columna del parche se reparte sobre su propia linea con
+   la distribucion del andamio, que devuelve el crecimiento normal (Winslow lo
+   iguala).
+
+Medido sobre los romos de UIUC + NACA generados (`scripts/bateria_mallas.py`),
+mallas validas, base recta frente a la cola:
+
+    gap < 1e-3        95 %  frente a 82 %
+    1e-3 a 3e-3       99 %  frente a 93 %
+    3e-3 a 6e-3       95 %  frente a 98 %
+    > 6e-3            13 %  frente a 79 %   -> por eso GAP_RECTA_MAX
+
+Las cuatro celdas de esquina quedan a ~45 grados de ortogonalidad (concava) y
+~45-90 (convexa): es el limite de un monobloque, y `calidad()` las mide aparte.
+"""
+
+GAP_RECTA_MAX = 6.0e-3
+"""Gap, relativo a la cuerda, por encima del cual se vuelve a la cola.
+
+Por encima la oblicuidad del parche pasa del bloqueante (0.60) dentro de la zona
+de giro de 90 grados detras de la base, y ningun ajuste lo baja (barridos de
+K_ESTELA_BASE, PASO_BASE, N_BASE_MAX_RECTA y L_PARCHE: mediana 0.65-0.80).
+`info["te_modelo"]` dice cual se uso.
+"""
+
+PASO_BASE = 3.0
+"""Espaciado sobre la base, en multiplos de `dn_pared`.
+
+Con ~1 (lo que daba `min(ds_te, dn_pared)`) el j=1 de la esquina concava cae
+encima del j=1 del primer nodo de la base y la celda se pliega; con bases
+gruesas topadas a 8 nodos, ds_base ~8 dn y la esquina convexa pliega.
+"""
+
+N_BASE_MAX_RECTA = 16
+"""Tope de nodos por semibase con BASE_RECTA."""
+
+K_ESTELA_BASE = 4.0
+"""Primer espaciado de la estela del andamio, en multiplos del de la base.
+1 pliega el andamio; 3-6 dan lo mismo."""
+
+L_PARCHE = 4.0
+"""Alcance del parche eliptico, en gaps. Mas grande mete en Winslow estela del
+andamio que no se parece a la real y sube la oblicuidad."""
 
 # --- Marcha hiperbolica  (avanzado: tocar solo si la malla se pliega) --------
 
@@ -421,7 +493,7 @@ def _arco_del_morro(x, s):
 def redistribuir_superficie(px, py, n_sup=N_SUPERFICIE, razon_le=RAZON_LE,
                             razon_te=RAZON_TE, ancho_le=ANCHO_LE, ancho_te=ANCHO_TE,
                             dn_pared=DN_PARED, n_base_max=N_BASE_MAX, tol_gap=TOL_GAP,
-                            cola_te=COLA_TE):
+                            cola_te=COLA_TE, paso_base=None):
     """Reparametriza el contorno por longitud de arco, agrupando en LE y TE.
 
     Entrada en orden Selig (TE extrados -> LE -> TE intrados). Salida en el
@@ -483,15 +555,15 @@ def redistribuir_superficie(px, py, n_sup=N_SUPERFICIE, razon_le=RAZON_LE,
 
     n_base = 0
     if romo:
-        n_base = int(round(0.5 * gap / min(ds_te, dn_pared)))
-        n_base = min(n_base, n_base_max)
+        paso = min(ds_te, dn_pared) if paso_base is None else paso_base
+        n_base = min(int(round(0.5 * gap / paso)), n_base_max)
 
     if n_base < 1:                              # base sub-celda: se afila
         media = 0.5 * (perfil[0] + perfil[-1])
         perfil[0] = perfil[-1] = media
         return perfil[:, 0], perfil[:, 1], dict(
-            n_base=0, gap=gap, te_afilado=bool(romo), i_le=n_sup // 2, ds_te=ds_te,
-            cola_rel=0.0)
+            n_base=0, gap=gap, gap_rel=gap / cuerda, te_afilado=bool(romo),
+            i_le=n_sup // 2, ds_te=ds_te, cola_rel=0.0)
 
     # Punta de la cola: aguas abajo del punto medio, alineada con el corte de
     # estela, que sale de ella colineal. Ver COLA_TE.
@@ -500,8 +572,9 @@ def redistribuir_superficie(px, py, n_sup=N_SUPERFICIE, razon_le=RAZON_LE,
     cola_inf = punta + w * (perfil[0] - punta)  # punta -> esquina intrados (sin ella)
     cola_sup = np.vstack([(perfil[-1] + w[1:] * (punta - perfil[-1])), punta])
     perfil = np.vstack([cola_inf, perfil, cola_sup])
-    return perfil[:, 0], perfil[:, 1], dict(n_base=n_base, gap=gap, te_afilado=False,
-                                            i_le=n_base + n_sup // 2, ds_te=ds_te,
+    return perfil[:, 0], perfil[:, 1], dict(n_base=n_base, gap=gap, gap_rel=gap / cuerda,
+                                            te_afilado=False, i_le=n_base + n_sup // 2,
+                                            ds_te=ds_te, ds_base=0.5 * gap / n_base,
                                             cola_rel=cola_te * gap / cuerda)
 
 
@@ -541,22 +614,30 @@ def _puntos_estela(x_te, x_out, n, ds_te, crecimiento_max=CRECIMIENTO_ESTELA_MAX
 
 def curva_inicial(px, py, n_sup=N_SUPERFICIE, n_estela=N_ESTELA, x_out=X_SALIDA,
                   razon_le=RAZON_LE, razon_te=RAZON_TE, ancho_le=ANCHO_LE,
-                  ancho_te=ANCHO_TE, dn_pared=DN_PARED, cola_te=COLA_TE):
+                  ancho_te=ANCHO_TE, dn_pared=DN_PARED, cola_te=COLA_TE,
+                  paso_base=None, n_base_max=N_BASE_MAX, k_estela_base=None):
     """Contorno interior completo de la malla C (j=0), como (N,2).
 
     Orden: corte inferior (x_out -> TE) + perfil (TE -> LE -> TE) + corte
     superior (TE -> x_out). Los dos cortes son espejo exacto uno del otro, asi
     que el emparejamiento `i <-> N-1-i` de la estela es exacto.
+
+    `k_estela_base` arranca la estela a ese multiplo del espaciado de la base en
+    vez de a `ds_te` (andamio de BASE_RECTA).
     """
     sx, sy, sinfo = redistribuir_superficie(px, py, n_sup, razon_le=razon_le,
                                             razon_te=razon_te, ancho_le=ancho_le,
                                             ancho_te=ancho_te, dn_pared=dn_pared,
-                                            cola_te=cola_te)
+                                            cola_te=cola_te, paso_base=paso_base,
+                                            n_base_max=n_base_max)
     perfil = np.column_stack([sx, sy])          # ya cerrado: perfil[0] == perfil[-1]
     n_per = len(perfil)
 
     x_te, y_te = float(perfil[0, 0]), float(perfil[0, 1])
-    xw = _puntos_estela(x_te, x_out, n_estela, sinfo["ds_te"])
+    ds_estela = sinfo["ds_te"]
+    if k_estela_base and sinfo["n_base"]:
+        ds_estela = k_estela_base * sinfo["ds_base"]
+    xw = _puntos_estela(x_te, x_out, n_estela, ds_estela)
     yw = np.full(n_estela, y_te)
 
     corte_inf = np.column_stack([xw[::-1], yw])
@@ -569,6 +650,7 @@ def curva_inicial(px, py, n_sup=N_SUPERFICIE, n_estela=N_ESTELA, x_out=X_SALIDA,
         "estela_sup": (n_estela + n_per, n_estela + n_per + n_estela),
         "i_le": n_estela + sinfo["i_le"],
         "gap_te": sinfo["gap"],
+        "gap_rel": sinfo["gap_rel"],
         "n_base": sinfo["n_base"],
         "te_afilado": sinfo["te_afilado"],
         "cola_rel": sinfo["cola_rel"],
@@ -777,6 +859,151 @@ def _radio_min_curva(c):
     return float(np.min(np.where(den > 1e-30, num / np.maximum(den, 1e-30), np.inf)))
 
 
+# ----------------------------------------------------------------------------
+# Base recta: parche eliptico sobre el andamio con cola. Ver BASE_RECTA.
+# ----------------------------------------------------------------------------
+def _winslow(x, y, P, Q, fijo, it=6000, w=1.5, tol=1e-10):
+    """SOR rojo-negro de  a(x_xx + P x_x) - 2b x_xe + g(x_ee + Q x_e) = 0  en los nodos libres."""
+    jj, ii = np.indices(x.shape)
+    colores = [(~fijo) & ((jj + ii) % 2 == c) for c in (0, 1)]
+    escala = max(float(np.ptp(x)), 1e-300)
+    for _ in range(it):
+        cambio = 0.0
+        for libre in colores:
+            xx = 0.5 * (x[1:-1, 2:] - x[1:-1, :-2]); yx = 0.5 * (y[1:-1, 2:] - y[1:-1, :-2])
+            xe = 0.5 * (x[2:, 1:-1] - x[:-2, 1:-1]); ye = 0.5 * (y[2:, 1:-1] - y[:-2, 1:-1])
+            a = xe ** 2 + ye ** 2
+            b = xx * xe + yx * ye
+            g = xx ** 2 + yx ** 2
+            p, q = P[1:-1, 1:-1], Q[1:-1, 1:-1]
+            for f, fx, fe in ((x, xx, xe), (y, yx, ye)):
+                cr = 0.25 * (f[2:, 2:] - f[:-2, 2:] - f[2:, :-2] + f[:-2, :-2])
+                nuevo = (a * (f[1:-1, 2:] + f[1:-1, :-2] + p * fx)
+                         + g * (f[2:, 1:-1] + f[:-2, 1:-1] + q * fe) - 2 * b * cr) / (2 * (a + g))
+                d = np.where(libre[1:-1, 1:-1], nuevo - f[1:-1, 1:-1], 0.0)
+                f[1:-1, 1:-1] += w * d
+                cambio = max(cambio, float(np.abs(d).max()))
+        if cambio < tol * escala:
+            break
+    return x, y
+
+
+def _hermite(x0, x1, d0, d1, m):
+    """m+1 valores de x0 a x1 con pendientes por indice d0 y d1 (cubica de Hermite)."""
+    t = np.linspace(0.0, 1.0, m + 1)
+    return ((2 * t**3 - 3 * t**2 + 1) * x0 + (t**3 - 2 * t**2 + t) * m * d0
+            + (-2 * t**3 + 3 * t**2) * x1 + (t**3 - t**2) * m * d1)
+
+
+def _base_recta(Xc, Yc, rangos, sx, sy, px, py, paso_base, dn0, m_min=4):
+    """Sustituye la cola del andamio (Xc, Yc) por la base real (sx, sy). Ver BASE_RECTA."""
+    i0, i1 = rangos["perfil"]
+    nb, g, N = rangos["n_base"], rangos["gap_te"], Xc.shape[1]
+    X, Y = Xc.copy(), Yc.copy()
+    X[0, i0:i1], Y[0, i0:i1] = sx, sy           # solo cambia la base: el perfil es el mismo
+    ds_b = float(np.hypot(sx[1] - sx[0], sy[1] - sy[0]))
+    x_mid, y_mid = sx[0], sy[0]
+
+    acum = np.concatenate([[0], np.cumsum(np.hypot(np.diff(Xc[:, i0]), np.diff(Yc[:, i0])))])
+    jp = int(max(20, np.searchsorted(acum, L_PARCHE * g)))
+    ia = int(np.searchsorted(-Xc[0, :i0], -(x_mid + L_PARCHE * g)))
+    ia = max(1, min(ia, i0 - m_min))
+    arco = np.concatenate([[0], np.cumsum(np.hypot(np.diff(sx), np.diff(sy)))])
+    ib = i0 + int(np.searchsorted(arco, arco[nb] + L_PARCHE * g))
+    ib = min(max(ib, i0 + nb + m_min), rangos["i_le"] - 10)
+
+    # estela del parche: del nodo ia del andamio al punto medio de la base, llegando con ds_b
+    xw = _hermite(Xc[0, ia], x_mid, Xc[0, ia + 1] - Xc[0, ia], -ds_b, i0 - ia)
+    if np.any(np.diff(xw) >= 0):
+        raise ValueError("base recta: estela del parche no monotona")
+    X[0, ia:i0 + 1], Y[0, ia:i0 + 1] = xw, y_mid
+    X[0, N - 1 - i0:N - ia], Y[0, N - 1 - i0:N - ia] = xw[::-1], y_mid   # espejo del corte
+
+    # superficie junto a cada esquina convexa: de ds_b al espaciado que haya en ib
+    fx, fy, fi = redistribuir_superficie(px, py, n_sup=8192, cola_te=0.0, paso_base=paso_base,
+                                         n_base_max=N_BASE_MAX_RECTA)
+    nf = fi["n_base"]
+    for idx, cara in ((np.arange(i0 + nb, ib + 1), np.column_stack([fx[nf:], fy[nf:]])),
+                      (np.arange(i1 - 1 - nb, N - 2 - ib, -1),
+                       np.column_stack([fx[::-1][nf:], fy[::-1][nf:]]))):
+        sf = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(cara, axis=0).T))])
+        s_fin = sf[np.argmin(np.hypot(cara[:, 0] - X[0, idx[-1]], cara[:, 1] - Y[0, idx[-1]]))]
+        d_fin = np.hypot(X[0, idx[-1]] - X[0, idx[-2]], Y[0, idx[-1]] - Y[0, idx[-2]])
+        st = _hermite(0.0, s_fin, ds_b, d_fin, len(idx) - 1)
+        if np.any(np.diff(st) <= 0):
+            raise ValueError("base recta: superficie del parche no monotona")
+        X[0, idx[:-1]] = np.interp(st[:-1], sf, cara[:, 0])
+        Y[0, idx[:-1]] = np.interp(st[:-1], sf, cara[:, 1])
+
+    for lo, hi in ((ia, ib), (N - 1 - ib, N - 1 - ia)):
+        sl = slice(lo, hi + 1)
+        x, y = X[:jp + 1, sl].copy(), Y[:jp + 1, sl].copy()
+        xc, yc = Xc[:jp + 1, sl], Yc[:jp + 1, sl]
+
+        # j=1: desplazamiento normal exacto con el dn del plan; en la esquina
+        # concava por la bisectriz y a dn/cos(medio angulo), en la convexa a dn
+        c = np.column_stack([x[0], y[0]])
+        a_ = np.empty_like(c); b_ = np.empty_like(c)
+        a_[1:] = b_[:-1] = c[1:] - c[:-1]
+        a_[0], b_[-1] = b_[0], a_[-1]
+        ua = a_ / np.hypot(*a_.T)[:, None]
+        ub = b_ / np.hypot(*b_.T)[:, None]
+        na = np.column_stack([-ua[:, 1], ua[:, 0]])
+        nbv = np.column_stack([-ub[:, 1], ub[:, 0]])
+        giro = ua[:, 0] * ub[:, 1] - ua[:, 1] * ub[:, 0]
+        cos_n = np.clip((na * nbv).sum(1), -1.0, 1.0)
+        f = np.where(giro > 1e-9, 1.0 / np.sqrt(np.maximum(0.5 * (1.0 + cos_n), 0.25)), 1.0)
+        nn = (na + nbv) / np.hypot(*(na + nbv).T)[:, None] * f[:, None]
+        dn = dn0[sl]
+        x[1, 1:-1] = c[1:-1, 0] + nn[1:-1, 0] * dn[1:-1]
+        y[1, 1:-1] = c[1:-1, 1] + nn[1:-1, 1] * dn[1:-1]
+
+        # inicial: recta de j=1 a jp en cada columna, con la distribucion del andamio
+        sc = np.concatenate([np.zeros((1, xc.shape[1])),
+                             np.cumsum(np.hypot(np.diff(xc, axis=0), np.diff(yc, axis=0)), axis=0)])
+        fr = (sc[1:] - sc[1]) / np.maximum(sc[-1] - sc[1], 1e-300)
+        x[1:] = x[1] + fr * (x[-1] - x[1])
+        y[1:] = y[1] + fr * (y[-1] - y[1])
+
+        # control: Q del andamio (estiramiento normal); P de la distribucion de j=0,
+        # pasando a la del andamio hacia el borde superior del parche
+        xe = np.gradient(xc, axis=0); ye = np.gradient(yc, axis=0)
+        xee = np.zeros_like(xc); yee = np.zeros_like(yc)
+        xee[1:-1] = xc[2:] - 2 * xc[1:-1] + xc[:-2]; yee[1:-1] = yc[2:] - 2 * yc[1:-1] + yc[:-2]
+        Q = -(xe * xee + ye * yee) / np.maximum(xe**2 + ye**2, 1e-300)
+        xx = np.gradient(xc, axis=1); yx = np.gradient(yc, axis=1)
+        xxx = np.zeros_like(xc); yxx = np.zeros_like(yc)
+        xxx[:, 1:-1] = xc[:, 2:] - 2 * xc[:, 1:-1] + xc[:, :-2]
+        yxx[:, 1:-1] = yc[:, 2:] - 2 * yc[:, 1:-1] + yc[:, :-2]
+        P_and = -(xx * xxx + yx * yxx) / np.maximum(xx**2 + yx**2, 1e-300)
+        dx0, dy0 = np.gradient(c[:, 0]), np.gradient(c[:, 1])
+        ddx0 = np.zeros(len(c)); ddy0 = np.zeros(len(c))
+        ddx0[1:-1] = c[2:, 0] - 2 * c[1:-1, 0] + c[:-2, 0]
+        ddy0[1:-1] = c[2:, 1] - 2 * c[1:-1, 1] + c[:-2, 1]
+        p0 = -(dx0 * ddx0 + dy0 * ddy0) / np.maximum(dx0**2 + dy0**2, 1e-300)
+        w_ = np.linspace(1.0, 0.0, x.shape[0])[:, None]
+        P = w_ * p0[None, :] + (1.0 - w_) * P_and
+
+        fijo = np.zeros_like(x, bool)
+        fijo[:2] = fijo[-1] = True
+        fijo[:, 0] = fijo[:, -1] = True
+        x, y = _winslow(x, y, P, Q, fijo)
+
+        # Winslow iguala el espaciado normal: cada columna vuelve a la distribucion
+        # del andamio. Escalado lineal: repartir el sobrante solo hacia arriba sube la
+        # oblicuidad (ag10 0.50 -> 0.62), y soltar j=1 en el corte la hunde a ~20
+        # grados; el precio es un aviso de crecimiento ~1.4 en la columna junto al
+        # punto medio de la base
+        for k in range(1, x.shape[1] - 1):
+            p = np.column_stack([x[1:, k], y[1:, k]])
+            s_ = np.concatenate([[0], np.cumsum(np.hypot(*np.diff(p, axis=0).T))])
+            t_ = (sc[1:, k] - sc[1, k]) * s_[-1] / (sc[-1, k] - sc[1, k])
+            x[2:-1, k] = np.interp(t_[1:-1], s_, p[:, 0])
+            y[2:-1, k] = np.interp(t_[1:-1], s_, p[:, 1])
+        X[:jp + 1, sl], Y[:jp + 1, sl] = x, y
+    return X, Y
+
+
 def generar_c(px, py, dn_pared=DN_PARED, crecimiento=CRECIMIENTO,
               distancia_lejos=DISTANCIA_LEJOS, n_sup=N_SUPERFICIE, n_estela=N_ESTELA,
               x_out=X_SALIDA, ajustar_dn_pared=AJUSTAR_DN_PARED, dn_max=DN_MAX,
@@ -789,32 +1016,51 @@ def generar_c(px, py, dn_pared=DN_PARED, crecimiento=CRECIMIENTO,
     celda mas gruesa que el morro lo envuelve entero: la ortogonalidad en el
     punto de remanso cae a ~54 grados y no hay distribucion de superficie que lo
     arregle. Es una regla de mallado, no un defecto del generador.
+
+    `base_recta` (defecto BASE_RECTA) malla la base plana real de un TE romo;
+    `info["te_modelo"]` dice que salio: "afilado", "recta" o "cola".
     """
-    razon_le = kw.pop("razon_le", RAZON_LE)
-    razon_te = kw.pop("razon_te", RAZON_TE)
-    ancho_le = kw.pop("ancho_le", ANCHO_LE)
-    ancho_te = kw.pop("ancho_te", ANCHO_TE)
-    cola_te = kw.pop("cola_te", COLA_TE)
-    curva, rangos = curva_inicial(px, py, n_sup=n_sup, n_estela=n_estela, x_out=x_out,
-                                  razon_le=razon_le, razon_te=razon_te,
-                                  ancho_le=ancho_le, ancho_te=ancho_te,
-                                  dn_pared=dn_pared, cola_te=cola_te)
+    sup = dict(n_sup=n_sup, n_estela=n_estela, x_out=x_out,
+               razon_le=kw.pop("razon_le", RAZON_LE), razon_te=kw.pop("razon_te", RAZON_TE),
+               ancho_le=kw.pop("ancho_le", ANCHO_LE), ancho_te=kw.pop("ancho_te", ANCHO_TE),
+               cola_te=kw.pop("cola_te", COLA_TE))
+    base_recta = kw.pop("base_recta", BASE_RECTA)
+
+    def contorno(dn):
+        if base_recta:
+            curva, rangos = curva_inicial(px, py, dn_pared=dn, paso_base=PASO_BASE * dn,
+                                          n_base_max=N_BASE_MAX_RECTA,
+                                          k_estela_base=K_ESTELA_BASE, **sup)
+            if rangos["n_base"] and rangos["gap_rel"] <= GAP_RECTA_MAX:
+                return curva, rangos, True
+        curva, rangos = curva_inicial(px, py, dn_pared=dn, **sup)
+        return curva, rangos, False
+
+    curva, rangos, recta = contorno(dn_pared)
     if ajustar_dn_pared > 0.0:
         i0, i1 = rangos["perfil"]
         nuevo = min(dn_pared, ajustar_dn_pared * _radio_min_curva(curva[i0:i1]))
         if nuevo < dn_pared:                    # la base del TE depende del paso
             dn_pared = nuevo
-            curva, rangos = curva_inicial(px, py, n_sup=n_sup, n_estela=n_estela,
-                                          x_out=x_out, razon_le=razon_le,
-                                          razon_te=razon_te, ancho_le=ancho_le,
-                                          ancho_te=ancho_te, dn_pared=dn_pared,
-                                          cola_te=cola_te)
+            curva, rangos, recta = contorno(dn_pared)
     ds = np.hypot(*_derivada_xi(curva).T)
     pasos = pasos_por_columna(ds, dn_pared, crecimiento, distancia_lejos, dn_max,
                               n_capas_pared, crecimiento_pared, aspecto_max)
     X, Y = _marchar(curva, pasos, x_out, **kw)
     n_capas = len(pasos) + 1
     info = dict(rangos)
+    info["te_modelo"] = "cola" if rangos["n_base"] else "afilado"
+    if recta:
+        sx, sy, _ = redistribuir_superficie(
+            px, py, n_sup, razon_le=sup["razon_le"], razon_te=sup["razon_te"],
+            ancho_le=sup["ancho_le"], ancho_te=sup["ancho_te"], dn_pared=dn_pared,
+            cola_te=0.0, paso_base=PASO_BASE * dn_pared, n_base_max=N_BASE_MAX_RECTA)
+        X, Y = _base_recta(X, Y, rangos, sx, sy, px, py, PASO_BASE * dn_pared, pasos[0])
+        i0, i1 = rangos["perfil"]
+        nb = rangos["n_base"]
+        # celdas cuyo angulo de pared se mide en una esquina de la base (calidad())
+        info.update(te_modelo="recta", cola_rel=0.0,
+                    esquinas_te=[i0, i0 + nb, i1 - 1 - nb, i1 - 1])
     info.update(n_capas=n_capas, dn_pared=dn_pared, crecimiento=crecimiento, x_out=x_out,
                 dn_max=dn_max, n_capas_pared=n_capas_pared,
                 crecimiento_pared=crecimiento_pared, aspecto_max=aspecto_max,
@@ -843,6 +1089,26 @@ def metricas(X, Y):
     J = 0.5 * sum(xv[..., k] * yv[..., (k + 1) % 4] - xv[..., (k + 1) % 4] * yv[..., k]
                   for k in range(4))
     return dict(Sx_xi=Sx_xi, Sy_xi=Sy_xi, Sx_eta=Sx_eta, Sy_eta=Sy_eta, J=J)
+
+
+def jacobiano_de_esquina(X, Y):
+    """Minimo, por celda, de los cuatro jacobianos de esquina (area del triangulo
+    que forman cada vertice y sus dos vecinos), en las unidades de `J`.
+
+    `J` es el area con signo del cuadrilatero, y una celda cruzada en pajarita
+    puede dar area neta positiva. Medido: con el TE recto la columna de esquina
+    atravesaba el cuerpo con J>0 en todas las celdas, y 274 de las 1292 mallas
+    "validas" del historial del GA tenian pajaritas en el morro. Si los cuatro
+    jacobianos de esquina son positivos, el cuadrilatero es convexo y no cruzado.
+    """
+    v = [(X[:-1, :-1], Y[:-1, :-1]), (X[:-1, 1:], Y[:-1, 1:]),
+         (X[1:, 1:], Y[1:, 1:]), (X[1:, :-1], Y[1:, :-1])]
+    m = None
+    for a in range(4):
+        (x0, y0), (x1, y1), (x2, y2) = v[a - 1], v[a], v[(a + 1) % 4]
+        t = 0.5 * ((x2 - x1) * (y0 - y1) - (y2 - y1) * (x0 - x1))
+        m = t if m is None else np.minimum(m, t)
+    return m
 
 
 def divergencia_uniforme(met, u0=1.0, v0=0.0):
@@ -948,7 +1214,15 @@ def calidad(X, Y, limites=None, perfil=None):
            + met["Sy_xi"][:, :-1] * met["Sy_eta"][:-1, :])
     oblic = np.abs(g12) / np.maximum(np.sqrt(g11 * g22), 1e-30)
 
-    radio_le = _radio_min_pared(X, Y)
+    esquinas = list(perfil.get("esquinas_te", ())) if isinstance(perfil, dict) else []
+    ang_pared = np.delete(ang[0], esquinas)
+    if esquinas:
+        # las esquinas de 90 grados de la base no son el morro
+        v = (i1 - i0) // 4
+        i_le = perfil["i_le"]
+        radio_le = _radio_min_pared(X[:, i_le - v:i_le + v], Y[:, i_le - v:i_le + v])
+    else:
+        radio_le = _radio_min_pared(X, Y)
     div = div_rel = 0.0
     for u0, v0 in ((1.0, 0.0), (float(np.cos(0.1)), float(np.sin(0.1)))):
         d, esc = divergencia_uniforme(met, u0, v0)
@@ -958,8 +1232,11 @@ def calidad(X, Y, limites=None, perfil=None):
     r = dict(
         n_celdas=int(J.size),
         j_min=float(J.min()),
-        j_negativos=int((J <= 0.0).sum()),
-        ortogonalidad_pared_min=float(ang[0].min()),
+        j_negativos=int((jacobiano_de_esquina(X, Y) <= 0.0).sum()),
+        # sin las celdas de esquina de la base recta, que estan a ~45 grados por
+        # geometria (BASE_RECTA); van aparte y el bloqueante las sigue viendo
+        ortogonalidad_pared_min=float(ang_pared.min()),
+        ortogonalidad_esquina_te=float(ang[0, esquinas].min()) if esquinas else 90.0,
         ortogonalidad_p5=float(np.percentile(ang, 5)),
         ortogonalidad_p50=float(np.percentile(ang, 50)),
         crecimiento_max=float(crecimiento.max()) if crecimiento.size else 1.0,
@@ -981,8 +1258,9 @@ def calidad(X, Y, limites=None, perfil=None):
     fallos = []
     if r["j_negativos"] > lim["j_negativos"]:
         fallos.append(f"jacobiano<=0 en {r['j_negativos']} celdas")
-    if r["ortogonalidad_pared_min"] < lim["ortogonalidad_pared_min"]:
-        fallos.append(f"ortogonalidad en pared {r['ortogonalidad_pared_min']:.1f} deg")
+    ort_bloq = min(r["ortogonalidad_pared_min"], r["ortogonalidad_esquina_te"])
+    if ort_bloq < lim["ortogonalidad_pared_min"]:
+        fallos.append(f"ortogonalidad en pared {ort_bloq:.1f} deg")
     if r["crecimiento_max"] > lim["crecimiento_max"]:
         fallos.append(f"crecimiento normal {r['crecimiento_max']:.2f}")
     if r["oblicuidad_p99"] > lim["oblicuidad_p99_max"]:
@@ -1033,8 +1311,7 @@ def dibujar(X, Y, ruta, rangos=None, titulo="", paso_i=1, paso_j=1, parametros=N
     from matplotlib.collections import LineCollection
 
     M_, N_ = X.shape
-    J = metricas(X, Y)["J"]
-    malas = np.argwhere(J <= 0.0)
+    malas = np.argwhere(jacobiano_de_esquina(X, Y) <= 0.0)
     cx = 0.25 * (X[:-1, :-1] + X[:-1, 1:] + X[1:, 1:] + X[1:, :-1])
     cy = 0.25 * (Y[:-1, :-1] + Y[:-1, 1:] + Y[1:, 1:] + Y[1:, :-1])
 

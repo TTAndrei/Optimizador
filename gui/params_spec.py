@@ -5,7 +5,8 @@ Tres niveles: PESTANAS -> bloques -> parametros. Cada parametro es
     (clave, etiqueta, tipo, ayuda [, opciones])
 
 con tipo en "f" (float), "i" (entero), "b" (casilla), "c" (desplegable, y
-entonces el 5o elemento son las opciones) y "s" (texto).
+entonces el 5o elemento son las opciones: valores sueltos o pares
+`(valor, etiqueta)`) y "s" (texto).
 
 `ayuda` es lo que sale en el tooltip, y sale **resumido de los docstrings de
 `curvo/malla.py`**: son numeros medidos, no estimaciones. Si cambia el defecto
@@ -59,14 +60,21 @@ PESTANAS = [
              "de la longitud de arco total."),
         ]),
         ("Borde de salida", [
+            ("base_recta", "Base recta real", "b",
+             "Malla la base plana real de un TE romo, sin cuerpo inventado: la "
+             "malla con cola sirve de andamio y un parche eliptico (Winslow) "
+             "sustituye la cola por la base.\n"
+             "Medido sobre UIUC + NACA romos: 97 % de mallas validas con gap <= "
+             "0.6 % de cuerda. Por encima vuelve sola a la cola (oblicuidad).\n"
+             "Las 4 celdas de esquina quedan a ~45 grados: limite del monobloque."),
             ("cola_te", "Cola de cierre TE [gaps]", "f",
              "Longitud de la cola con que se cierra una base roma, en multiplos del "
              "gap. Solo actua si el perfil tiene base finita.\n"
-             "Colgar el corte de estela del punto medio de una base plana (0) deja "
-             "un nodo de 90 grados que la marcha no puede abanicar: jacobiano "
-             "negativo en las dos uniones base-estela.\n"
-             "Medido: AG24 pasa de 6 celdas cruzadas y 26 grados de ortogonalidad a "
-             "0 y 83. La ventana util es 2.5 a 6; 4 es el centro.\n"
+             "Con 'Base recta real' es solo el andamio de la malla; sin ella, o con "
+             "base de mas de 0.6 % de cuerda, es cuerpo.\n"
+             "Colgar el corte de estela del punto medio de una base plana deja "
+             "una esquina concava de 90 grados que la marcha sola no resuelve.\n"
+             "La ventana util es 2.5 a 6; 4 es el centro.\n"
              "La cola es geometria inventada: se avisa por encima del 1 % de cuerda."),
         ]),
         ("Estela y dominio", [
@@ -141,6 +149,20 @@ PESTANAS = [
             ("nu_tilde_inf", "Nu tilde infinito", "f",
              "Valor de la variable de Spalart-Allmaras en la corriente libre, en "
              "multiplos de nu."),
+            ("transicion", "Modelo de transicion", "c",
+             "SA puro es turbulento desde el borde de ataque y pone el L/D "
+             "maximo del NACA 0012 a Re=1e5 en alfa=8 (XFOIL: 4). Re_Gamma anade "
+             "las dos ecuaciones de Langtry-Menter (natural, bypass y por "
+             "separacion) y lo pone en 4. Coste x1.64 y el caso deja de ser "
+             "estacionario: citar las medias, no el instante. Requiere "
+             "Spalart-Allmaras.",
+             (("none", "SA puro"), ("gamma_retheta", "Re_Gamma"))),
+            ("ncrit", "Ncrit", "f",
+             "El de XFOIL. Se pasa a turbulencia libre por Mack, "
+             "Tu = exp(-(Ncrit + 8.43) / 2.4): Ncrit 9 es Tu = 0.070 %, Ncrit 5 "
+             "es 0.371 %. Por encima de ~11.3 satura (Tu minimo 0.027 % del "
+             "modelo). SA no tiene k, asi que Tu no decae. Solo cuenta con "
+             "Re_Gamma."),
         ]),
         ("Integracion temporal", [
             ("dt", "Paso temporal", "f",

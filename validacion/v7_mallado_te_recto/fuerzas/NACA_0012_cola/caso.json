@@ -1,0 +1,21 @@
+{
+ "perfil": "NACA_0012",
+ "alfa": 5.0,
+ "re": 100000.0,
+ "u_inf": 1.0,
+ "distancia_lejos": null,
+ "x_salida": null,
+ "dt": 0.0025,
+ "t_final": 20.0,
+ "cada_historia": 20,
+ "cada_campo": 40,
+ "tol_fuerzas": 0.0,
+ "transicion": "none",
+ "tu_inf": 0.371,
+ "dominio": [
+  25.280484671146603,
+  16.310835577169073
+ ],
+ "celdas": 39102,
+ "t_corrido": 20.0
+}

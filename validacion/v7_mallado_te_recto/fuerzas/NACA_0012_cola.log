@@ -1,0 +1,16 @@
+malla (99, 400)  39102 celdas  dominio 25.28 x 16.31  ortogonalidad pared 82.4  oblicuidad p99 0.0756
+transicion none, Tu = 0.371 %
+  t= 1.90  Cl 0.3712  Cd 0.02446  nut/nu  26.3  gamma nan  x_tr nan  42s
+  t= 3.90  Cl 0.4138  Cd 0.02222  nut/nu  34.0  gamma nan  x_tr nan  86s
+  t= 5.90  Cl 0.4381  Cd 0.02083  nut/nu  36.2  gamma nan  x_tr nan  129s
+  t= 7.90  Cl 0.4524  Cd 0.01992  nut/nu  37.2  gamma nan  x_tr nan  175s
+  t= 9.90  Cl 0.4589  Cd 0.01951  nut/nu  37.7  gamma nan  x_tr nan  220s
+  t=11.90  Cl 0.4621  Cd 0.01930  nut/nu  38.1  gamma nan  x_tr nan  266s
+  t=13.90  Cl 0.4637  Cd 0.01920  nut/nu  38.3  gamma nan  x_tr nan  312s
+  t=15.90  Cl 0.4645  Cd 0.01915  nut/nu  38.4  gamma nan  x_tr nan  357s
+  t=17.90  Cl 0.4650  Cd 0.01912  nut/nu  38.4  gamma nan  x_tr nan  402s
+  t=19.90  Cl 0.4653  Cd 0.01911  nut/nu  38.4  gamma nan  x_tr nan  446s
+  momento       39.7 %   21.41 ms/paso
+  presion       33.3 %   18.00 ms/paso
+  turbulencia   27.0 %   14.58 ms/paso
+201 marcos, 401 filas de historia, 448 s  |  17.86 it/s (mediana 17.91, min 15.71, max 19.38)

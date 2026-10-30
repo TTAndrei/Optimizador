@@ -233,6 +233,122 @@ hace falta **física de base** (perfiles truncados, desprendimiento del borde ro
 no el TE. Es el problema conocido de cúspides del GA. Un barrido de 108 mallas
 (1.3 s) encontró que `razon_le` 0.08 → 0.04 lo arregla: J≤0 1 → 0, válida.
 
+## Borde de salida recto: la base real, sin cola (2026-10-16)
+
+**`malla.BASE_RECTA = True` por defecto**: un TE romo se malla con su base plana real
+hasta gap ≤ 0.6 % de cuerda (`GAP_RECTA_MAX`); por encima vuelve a la cola y lo dice
+`info["te_modelo"]` ("afilado" / "recta" / "cola"). Todo en
+`validacion/v7_mallado_te_recto/README.md`.
+
+**Por qué solo funcionaba en punta**: la base deja a cada lado una esquina **cóncava**
+de 90° y la marcha hiperbólica es inestable ahí (no es el "abanico" que decía la sección
+de arriba: las líneas convergen, no divergen). Además la estela arrancaba con `ds_te`,
+×25 el espaciado de la base. Nueve arreglos locales de la marcha medidos y descartados
+(tabla en el README de v7).
+
+**Cómo**: andamio con cola (estela a 4×ds_base, base a 3×dn) + parche eliptico de 4 gaps
+(Winslow, j=0 base real, j=1 desplazamiento normal exacto con el dn del plan, columnas
+reespaciadas al andamio). 0.15–0.25 s por malla.
+
+| romos (gap ≤ 6e-3) | base recta | cola |
+|---|---|---|
+| UIUC + NACA + repo, gap < 1e-3 | **92.5 %** | 82.3 % |
+| 1e-3 – 3e-3 | **99.2 %** | 93.4 % |
+| 3e-3 – 6e-3 | 95.4 % | 98.1 % |
+
+TE en punta **bit a bit idénticos**; NACA_0012 romo sigue espejo (3.9e-13). Precio, todo
+aviso: 4 celdas de esquina a ~45° (límite monobloque, `ortogonalidad_esquina_te` aparte),
+crecimiento ~1.4 en una columna de estela, oblicuidad p99 > 0.3 en la mitad.
+
+**`calidad()` no veía celdas cruzadas**: J>0 no excluye pajaritas. Ahora `j_negativos`
+cuenta con `jacobiano_de_esquina` (4 triángulos). Destapó **274 de las 1292 mallas
+"válidas" del historial del GA** con pajaritas en el morro: el historial del GA malla de
+verdad el **20.2 %**, no el 25.6 %. Esos perfiles tienen el LE en pico (ángulo interior
+mediano 5.5°); decisión del usuario: no perder tiempo con ellos.
+
+GUI: casilla `base_recta` en "Borde de salida" y métrica "Ort. esquina TE". Los casos
+JSON guardados antes se cargan con `base_recta=False` (su malla de entonces).
+
+**Efecto en Cl/Cd (cierra el pendiente 0)**: α=5°, Re=1e5, SA, t*=20. La cola, ya
+reescalada a la cuerda real (`fuerzas` mide la cuerda **con** cola), quita al Cl
+**−3.5 % en NACA_0012** (gap 0.24 %) y **−1.1 % en AG24** (gap 0.10 %). El sesgo crece
+con el gap, y con cola el GA habría castigado el TE grueso. Cd ≤ 0.5 %, Cm ×2 en
+NACA_0012. Base recta: Cl 0.4862 / Cd 0.01941 (NACA_0012), 0.7917 / 0.01989 (AG24).
+Solver al mismo ritmo (17.85 it/s).
+
+## Campaña GA curvo 22 h: NACA 0012, α=4° (2026-10-18/19)
+
+`runs/campana_naca0012_a4_22h_agresiva/`: 10 generaciones, 98 evaluaciones, 22.1 h-GPU. **Mejor L/D 50.5**
+(Cl 1.195, Cd 0.0236; t 7.9 % en x=0.28, camber 5.8 %) frente a 31.2 del NACA 0012. **Valor de una sola
+malla, sin revalidar**: falta GCI antes de citarlo. Figura: `resumen.png`; perfil: `mejor.dat`.
+
+Cambios de código durante la campaña (`ga/geometria.py`): `DC_MAX` 0.03→0.10 (0.03 capaba el camber en 2.9 %,
+0.07 saturó el GA en la gen 2; >~10 % el generador C no malla), `DT_MIN=-1.2` separado de `DT_MAX`, y límites
+opcionales `c_min` (camber local mínimo) y `t_min` (espesor absoluto). Config final: `c_min=0`, `t_min=0.04`,
+`f_inercia=0`, `f_cajon=0.25`, `r_le_min=2e-4`.
+
+Lo aprendido del GA: con mutación agresiva (σ_dc 0.05, σ_dt 0.24, blx 0.4) y torneo 3/élites 2 la población
+deriva — 6 generaciones en meseta (48.6) con hijos de media ~25. Lo que la sacó fue **presión de selección
+(torneo 5, 3 élites) + afinado (σ_dc 0.015, σ_dt 0.08, blx 0.25)**: gen 9 50.2, gen 10 50.5. Camber >~7.5 % se
+desprende a α=4°. Al reanudar, `tiempo_limite_s` cuenta desde cero: `relanzar.sh` lo recorta a lo que queda.
+
+## GA sobre el curvo: `ga/` (2026-10-16)
+
+`PYTHONPATH=. .venv/bin/python -m ga.optimizador --base profiles/AG24 --alfa 4`
+(pob 12, 20 gens, `runs/ga_<base>_a<alfa>/`: `estado.json`, `evaluaciones.jsonl`,
+`mejor.dat`; `STOP` en la carpeta o Ctrl+C = guardar y salir, relanzar = reanudar).
+`RunGA.py` del cartesiano queda congelado; de él se reusa torneo, elitismo,
+estancamiento, checkpoint atómico, centinela y JSONL.
+
+- **Genotipo de 13 genes** (`ga/geometria.py`): `t = t_base·exp(dt) + (gap−gap_base·e^{dt(1)})·x`,
+  `c = c_base + dc` con `dc(0)=dc(1)=0`, **Bernstein grado 6**. Espesor multiplicativo =
+  imposible la cúspide; Bernstein = imposible ondular (con splines por 8 nodos el paseo
+  de mutación acababa con 4–5 inflexiones por cara y morro en gancho). Cuerda fija: el GA
+  ya no gira el perfil. Fuera la mezcla de nariz con el padre, el recorte de punta y el legacy.
+- **Límites validados en `validacion/v8_limites_ga/`** contra 1642 UIUC y paseos de mutación
+  (neutros y con presión a adelgazar). En UIUC `I/t³` es casi constante, así que la inercia
+  es un suelo de espesor: `I ≥ 0.40·I_base` (t ≳ 0.74 t_base; la de 0.80 solo dejaba
+  adelgazar un 7 %), área quitada por redundante, cajón ≥ 0.50 t_base en x 0.15–0.65,
+  gap 0.25–0.54 % c. **Morro**: `r_le/t² ≥ 0.38` (p5 UIUC) y `t(0.05)/t ≥ 0.39` (p1), o
+  los del base si es más agudo; sin ellos, con presión a adelgazar sale r/t² 0.21. Todo
+  hijo pasa además por `calidad()` de malla (36/36 mallan en todos los juegos).
+- **Evaluador**: curvo + γ-Reθ (Re_Gamma) Ncrit 9, α=4 por defecto. `ParadaFuerzas` con
+  **tol 1e-3 en Cl y Cd** (decisión del usuario: el tercer decimal es asumible), tope
+  `t_final=40`; fitness = media de ventana, cada fila lleva `convergida`/`parada`.
+- **Cruce BLX-0.25** en vez del contractivo [0.15, 0.85]; sigmas sobre coeficientes de
+  Bernstein (dt 0.12, dc 0.008).
+- Coste: ~120 ms/paso con γ-Reθ en la malla de AG24 → 48 s por t\*=1.
+- `tests/test_ga.py`: 17 tests, ~30 s (uno pide GPU, t\*=0.5).
+
+**Pendiente**: pruebas de generación y estructura con el usuario.
+
+**Decisión (2026-10-16): geometría suave en la primera campaña.** Ondas pequeñas (turbuladores, ≤0.5 % c)
+podrían acortar la LSB a Re=1e5, pero γ-Reθ ya da la burbuja larga (Cd_p +51 %) y el GA explotaría
+ese error. Si se exploran: jorobas Hicks-Henne en extradós x∈[0.3,0.8] como campaña aparte y
+ganadores contrastados con XFOIL.
+
+## GUI: pestaña de optimización (2026-10-16)
+
+`gui/campana.py`, segunda pestaña de la ventana. Lanza `python -m ga.optimizador --config
+<salida>/config.json` **en su propia sesión de proceso**, con la salida en `<salida>/ga.log`
+y el pid en `ga.pid`: cerrar la GUI no mata la campaña. Todo el seguimiento sale de los
+ficheros que el GA ya escribía (`evaluaciones.jsonl` leído incremental, `estado.json`,
+`ga.log`), así que una campaña lanzada desde la terminal se sigue igual abriendo su
+carpeta. Al apuntar a una carpeta con `config.json`/`estado.json` el formulario carga esa
+configuración y el botón pasa a "Reanudar".
+
+- Gráficas: L/D de cada evaluación (color = generación), escalón del mejor, línea del base;
+  perfil base / mejor / fila elegida de la tabla. Tabla ordenable: L/D, Cl, Cd, t*, motivo de
+  parada, segundos, t/t_base, c_max.
+- Parar: "tras la simulación" = centinela `STOP`; "ya" = SIGINT (corta la sim en curso,
+  que se rehace al reanudar; medido: para en 1.6 s y reanuda bien). `main()` borra un `STOP`
+  rancio al arrancar: antes, relanzar tras un STOP paraba nada más empezar.
+- "Simular el mejor": lleva `mejor.dat` a la pestaña de simulación con el α, Re y Ncrit de
+  la campaña, sobre la malla de esa pestaña (el GA malla con los defectos de `generar_c`).
+- `evaluaciones.jsonl` lleva ahora `gen` por fila.
+- Pestaña de simulación: Cd en eje propio (en el del Cl era una línea plana) y aviso al
+  cerrar con una simulación corriendo (antes seguía sin nadie leyendo su salida).
+
 ## GUI curvilínea: parámetros por pestañas (2026-09-21)
 
 `gui/params_spec.py` pasa de lista plana a **tres niveles**: pestañas → bloques
@@ -724,6 +840,213 @@ rampa que no decae y oscilación permanente sobre media fija.
 
 **En estudios de malla, dejarlo en 0**: si cada malla para en un tiempo físico
 distinto, el orden observado mide esa diferencia y no la discretización.
+
+## Transición: γ-Reθ de Langtry-Menter acoplado a SA (2026-09-22)
+
+`curvo/transicion.py` (nuevo). Cierra la prioridad 3 de física: el SA del curvo
+era **turbulento desde el borde de ataque** y eso explicaba el −17 % de Cl y el
++15 % de Cd contra XFOIL (validación 1). Se eligió **γ-Reθ** y no el SA-BC que ya
+estaba en el cartesiano porque es el único con formulación **puramente local**
+—sin integrales de capa límite ni búsqueda del borde— que cubre transición
+natural, bypass y por separación. SA-BC se porta igual, como línea de comparación
+barata y sin coste.
+
+```python
+Solver(..., turbulento=True, transicion="gamma_retheta", tu_inf=0.371)
+```
+
+`transicion` ∈ `{"none", "sa_bc", "gamma_retheta"}` y `tu_inf` en %. En la GUI,
+pestaña `Fisica` → bloque `Turbulencia`: desplegable **SA puro / Re_Gamma**
+(`sa_bc` fuera hasta que su polar diga si acierta el ángulo del L/D máximo), y
+se pide **`ncrit`** (defecto 9), no `Tu`: `tr.tu_de_ncrit` lo convierte en
+`run_solver`. Un `caso.json` viejo con `tu_inf` se carga convertido. El panel
+`Simulacion` muestra `Cm`, las **medias del último cuarto del tiempo** de
+Cl/Cd/Cm y **`x_tr` de extradós e intradós** (`ν_t/ν = 1`; nan = laminar hasta
+el TE). La cabecera del snapshot pasa a `CURVOGUI2`, con la lista `METRICAS`.
+
+**`Tu` ↔ `Ncrit` por la relación de Mack** `Ncrit = −8.43 − 2.4 ln(Tu)`:
+**Ncrit 5 → Tu = 0.371 %**, **Ncrit 9 → Tu = 0.070 %**. Sin ese mapeo la
+comparación con XFOIL no significa nada.
+
+### Tres decisiones que no son gusto
+
+**1. `Re_omega` sin `omega`.** `F_wake` y `F_sublayer` piden `Re_ω = ω d²/ν` y SA
+no transporta `ω`. Se reconstruye reproduciendo el de SST en sus **dos límites
+analíticos**: `ω_SA = max(6ν/(β₁d²), |ω_z|/√β*)` con β₁=0.075, β*=0.09. Da
+`Re_ω = 80` constante en la subcapa y `8.13 y⁺` en la log, y **las dos ramas se
+cruzan en y⁺ ≈ 4.9** —el borde de la subcapa— sin ajustar nada. La alternativa
+fácil (`|ω_z|/√β*` a secas) sobreestima `Re_ω` un factor 4 en la zona tampón y
+apaga `F_sublayer` antes de tiempo. Lo fijan dos tests analíticos.
+
+**2. Las fuentes van como producción + sumidero lineal.** Cerca de la pared
+`F_length c_a1 S ≈ 2e4`, o sea ~50 en unidades del `dt` de trabajo: explícito
+revienta igual que reventaba la producción de SA. Se escriben
+`dγ/dt = S_p − S_c γ` y se pasan a `conveccion.avanzar` por `fuente=` y
+**`sumidero=`, que ya existía y no usaba nadie** (`conveccion.py:163`, documentado
+como "lo que la destrucción de SA necesita"). Eso acota γ en [0,1] para cualquier
+`dt`: en γ=1 el cociente vale `(1+dt(A+B))/(1+dt(A+50B)) ≤ 1`.
+
+**3. El acoplo no rompe la logística de SA.** `γ_eff` multiplica `a = c_b1 S̃` y
+`min(max(γ_eff,0.1),1)` multiplica `b = c_w1 f_w/d²`; la ecuación sigue siendo la
+misma logística, positiva, monótona y acotada por `a/b`. Con `γ_eff = None` la
+ruta es **bit a bit** la de siempre (test con `np.array_equal`).
+
+**Coste: 84 ms/paso frente a 51.4 de SA (×1.64)**, dos resoluciones de multigrid
+más y **cero líneas de CUDA**. No se funden como `u`/`v` porque las difusividades
+son `(ν+ν_t)` y `2(ν+ν_t)`: matrices distintas, y los kernels gemelos ganan
+precisamente porque el hilo lee los coeficientes una sola vez.
+
+### Dos cosas que cuestan una tarde si no están escritas
+
+Medido sobre NACA 0012, α=5°, Re=1e5, Tu=0.371 % a t\*=6 (extradós):
+
+| x/c | Re_v max | Re_θc | F_onset | Re_v/(3.235 Re_θc) |
+|---|---|---|---|---|
+| 0.20 | 588 | 429 | 0.00 | 0.42 |
+| 0.30 | 1037 | 433 | 0.38 | 0.74 |
+| **0.40** | **1782** | 439 | **1.00** | **1.26** |
+| 0.50 | 1659 | 437 | 2.00 | 1.18 |
+| 0.61 | 940 | 435 | 1.00 | 0.67 |
+
+**Las dos ramas disparan**: la de arranque desde x/c≈0.30 y la de separación desde
+≈0.40, con el flujo ya desprendido (`u<0` en la primera celda desde x/c=0.231).
+
+1. **En la pared γ vale 0.0200 y eso NO es el modelo apagado.** Es `1/c_e2`
+   exacto, el cero del término de destrucción: `−B γ(c_e2 γ − 1)` es negativo por
+   encima de 1/50 y **positivo por debajo**. El suelo laminar del modelo es
+   1/c_e2, no 0.
+2. **γ no puede producirse en la pared**: `Re_v = d²S/ν → 0` con `d`, así que
+   `F_onset` es cero en la primera celda **por construcción**. El campo se produce
+   dentro de la capa, donde `Re_v` pica, y baja por difusión — y en zona laminar
+   `ν_t = 0`, o sea difunde con `ν` sola: `δ²/ν ≈ 10` tiempos convectivos.
+   **Un transitorio de t\*=6 no dice nada todavía.**
+
+### Física del punto de trabajo, declarada antes de citar números
+
+A Re=1e5 la correlación da `Re_θt ≈ 1177` (Tu=0.070 %) o `≈ 956` (Tu=0.371 %), y
+una capa laminar sobre cuerda 1 a ese Reynolds no pasa de `Re_θ ≈ 120`: **la
+transición natural no dispara, y no debería**. Lo que transiciona ahí es la
+burbuja de separación laminar, o sea la rama `γ_sep`. XFOIL sí transiciona porque
+su e^N integra amplificación de ondas TS, que crece mucho antes en gradiente
+adverso; **no es el mismo criterio** y comparar `x_tr` es comparar posición, no
+definición.
+
+**Limitación declarada, no resuelta**: sin `k`, `Tu` es un parámetro constante de
+corriente libre y **no decae**. Es lo que hacen Medida & Baeder; aceptable en
+perfil aislado, no en una cascada larga.
+
+### Validación 6 — cerrada en el punto α=5°, polares en marcha
+
+`validacion/v6_transicion_naca0012/`, cuatro corridas a `t*=20` con **la misma
+malla de v3/v4/v5** para que la única variable sea el modelo. `sa/` reproduce v3/v5
+a cinco decimales, así que la línea base es la de siempre.
+
+| | SA | SA-BC 0.371 | γ-Reθ 0.371 | γ-Reθ 0.070 | XFOIL N5 | XFOIL N9 |
+|---|---|---|---|---|---|---|
+| Cl | 0.49843 | 0.56569 | **0.57977** | 0.57769 | 0.60260 | 0.61410 |
+| Cd | 0.019313 | 0.017366 | 0.017688 | 0.018381 | 0.016800 | 0.016740 |
+| Cd presión | 0.007567 | 0.011876 | 0.011604 | 0.012716 | 0.007660 | 0.008430 |
+| Cd viscoso | 0.011745 | 0.005490 | 0.006084 | 0.005665 | 0.009140 | 0.008310 |
+| **Cm** | −0.007918 | **+0.004444** | **+0.006939** | +0.007488 | −0.006400 | −0.007700 |
+| x_tr por máx(ν_t/ν)=1 | 0.0782 | 0.4319 | 0.3648 | 0.4319 | 0.2678 | 0.3656 |
+| x_tr por mínimo de Cf | 0.9411 | 0.3246 | 0.2977 | 0.2977 | 0.2678 | 0.3656 |
+| ms/paso (con volcado) | 51.1 | 58.1 | 86.9 | 81.8 | — | — |
+
+Error contra el XFOIL del `Ncrit` equivalente: **Cl −17.3 % → −3.8 %**,
+Cd +15.0 % → +5.3 %, Cd viscoso +28.5 % → −33.4 %, **Cd presión −1.2 % → +51.5 %**,
+**Cm +23.7 % → −208.4 %** (cambia de signo).
+
+**El titular no se puede citar solo.** Lo que el modelo arregla es el estado de la
+capa: `Cd_v` deja de estar un 28 % alto y la transición cae en x/c ≈ 0.30 (XFOIL
+N5: 0.268), con el orden correcto en `Tu` (0.365 a Tu 0.371, 0.432 a Tu 0.070).
+Lo que rompe es la **resistencia de presión (+51 %) y el momento (cambia de
+signo)**: la burbuja de separación laminar sale demasiado larga y adelanta la
+carga. El +5.3 % de Cd total es **cancelación de dos errores de signo contrario**.
+Los tres modelos de transición lo hacen, SA-BC incluido, así que no es del acoplo
+de γ-Reθ. Criterio de aceptación 4 declarado antes de correr: **falla**.
+
+Referencia de que la medida discrimina: SA puro enciende `ν_t` en **x/c = 0.078**
+—el borde de ataque, que es justo su error— y su mínimo de `Cf` se va a 0.94, el
+desprendimiento del borde de salida, porque no tiene burbuja.
+
+**`x_tr` NO se mide en la primera celda.** Con y⁺<1 ahí `ν_t/ν ≈ 0` aunque la capa
+esté turbulenta, y γ no puede producirse porque `Re_v → 0`. `punto_de_transicion`
+toma el **máximo en la normal** dentro de 0.05 c. Y γ tampoco vale para esto: es 1
+en la corriente libre por condición de contorno.
+
+### Confirmado a t\*=40: no es transitorio, y γ-Reθ vuelve el caso inestacionario
+
+`sa_t40/` y `gr_n5_t40/`. De t\*=20 a t\*=40 el `Cd_p` de γ-Reθ se mueve +0.31 % y
+el `Cm` −5.1 %, sin acercarse a XFOIL: **`Cd_p` sigue en +52 % y el `Cm` sigue
+positivo**. La base tampoco se mueve (SA: Cl +0.09 %). El fallo del criterio 4 es
+física asentada, no transitorio.
+
+**Lo nuevo**: sobre la ventana t\*=30…40, SA está muerto (pico a pico ≤ 0.04 % en
+todo) y **γ-Reθ respira**: 0.09 % en Cl, 0.48 % en `Cd_p` y **4.2 % en `Cm`**. Es
+la burbuja soltando, que es lo que hace este perfil a Re=1e5 y lo que SA no puede
+reproducir porque no tiene burbuja. **Con transición, lo que se publica es una
+media de ventana, no un instante**; `ParadaFuerzas` lo aguanta (banda 1.0e-4 < 5e-4)
+porque usa medias de bloque, pero el `Cm` de γ-Reθ **no está determinado al tercer
+decimal** y no se puede citar como si lo estuviera.
+
+### La polar, y el resultado que importa para el optimizador
+
+`scripts/polar_curvo.py`, α ∈ {0,2,4,6,8,10}, SA puro frente a γ-Reθ con
+Tu = 0.070 % (Ncrit 9), contra `validacion_xfoil.json`:
+
+| α | Cl SA | Cl γ-Reθ | Cl XFOIL | Cd SA | Cd γ-Reθ | Cd XFOIL | L/D SA | L/D γ-Reθ | L/D XFOIL |
+|---|---|---|---|---|---|---|---|---|---|
+| 2 | 0.2014 | **0.3730** | 0.3737 | 0.01702 | 0.01515 | 0.01444 | 11.8 | 24.6 | 25.9 |
+| 4 | 0.4010 | 0.5093 | 0.5365 | 0.01830 | 0.01645 | 0.01520 | 21.9 | **31.0** | **35.3** |
+| 6 | 0.5937 | 0.6322 | 0.6862 | 0.02062 | 0.02058 | 0.01958 | 28.8 | 30.7 | 35.0 |
+| 8 | 0.7747 | 0.7557 | 0.8471 | 0.02431 | 0.02826 | 0.02869 | **31.9** | 26.7 | 29.5 |
+| 10 | 0.9343 | 0.8146 | 0.9661 | 0.03020 | 0.04540 | 0.04582 | 30.9 | 17.9 | 21.1 |
+
+**SA pone el máximo de L/D en α = 8; XFOIL y γ-Reθ lo ponen en α = 4.** Este repo
+es un optimizador: con SA puro el GA optimizaba en el ángulo equivocado, y eso no
+se ve mirando un punto suelto. A α = 2 el Cl de γ-Reθ cuadra al **0.2 %**
+(0.3730 frente a 0.3737) contra el −46.1 % de SA.
+
+**El signo del error de Cl se invierte a partir de α ≈ 8**: ahí SA acierta más
+(−3.3 % frente a −15.7 %) porque la capa turbulenta desde el morro aguanta el
+gradiente adverso que la laminar no aguanta — pero **con el Cd un 34 % bajo**,
+frente al −0.9 % de γ-Reθ. SA no ve la pérdida.
+
+**Polar de SA-BC (2026-09-23)**, mismo caso, Tu = 0.070 %
+(`polares/sa_bc_tu0.070/`, `*` = no convergida a t\*=20):
+
+| α | Cl SA-BC | Cd SA-BC | L/D SA-BC | L/D γ-Reθ | L/D XFOIL |
+|---|---|---|---|---|---|
+| 2 | 0.3748 | 0.01586 | 23.6\* | 24.6 | 25.9 |
+| 4 | 0.5063 | 0.01686 | **30.0** | **31.0** | **35.3** |
+| 6 | 0.5944 | 0.02530 | 23.5\* | 30.7\* | 35.0 |
+| 8 | 0.7359 | 0.03042 | 24.2 | 26.7 | 29.5 |
+| 10 | **0.4881** | **0.09567** | 5.1\* | 17.9\* | 21.1 |
+
+Hasta α=4 calca a γ-Reθ (Cl a 0.6 %) y también pone el L/D máximo en α=4. **A
+partir de α=6 se rompe**: Cd +29 % a α=6 y **pérdida prematura a α=10** (Cl −49 %,
+Cd ×2.1 frente a XFOIL). Su `x_tr` no es monótono en α (0.51 a α=4, 0.83 a α=6).
+Sin rama de separación, la burbuja no reataca por la vía del modelo. Cuesta
+36.3 min la polar, como SA puro (36.8), frente a 52.0 de γ-Reθ: un −30 % que no
+compensa, porque para un GA que explora ángulo y forma un falso desprendimiento
+castiga diseños buenos.
+
+**La pendiente de γ-Reθ no se puede citar**: `dCl/dα` en α≤5 sale 0.12733 frente
+a 0.11107 de XFOIL, pero su curva **no es lineal** ahí (0.1865/° de α=0 a 2 y se
+aplana), así que la recta mide el codo. La de SA sí es lineal: 0.10025, un 9.7 %
+baja.
+
+**`ParadaFuerzas(tol=5e-4) no llega en 5 de los 12 puntos**, que agotan el tope de
+t\*=20 (SA en α=4,6,8; γ-Reθ en α=6,10). El `convergida: false` está en su fila de
+`polares/*/polar.json` y esos cinco valores llevan esa incertidumbre encima.
+
+**Puerta del límite totalmente turbulento**: con `Tu = 10 %` y `Tu = 30 %`
+(`Re_θt` 73.5 y 34.3, la correlación al mínimo) las dos dan lo mismo — convergido
+en Tu — y contra SA sobre 800 pasos quedan **Cl −0.37 %, Cd +0.47 %** (dentro del
+0.5 %) y **Cm +3.85 %** (fuera, Δ absoluto 2.7e-4 sobre Cm = −7e-3). El acoplo
+algebraico sí es exacto: con `γ_eff ≡ 1` la logística sale idéntica a 1e-12. Lo
+que no llega a 1 es γ **cerca de la pared**, y eso es el valle de pared conocido
+del modelo, no un fallo.
 
 ## Validación 1: NACA 0012, α=5°, Re=1e5, contra XFOIL
 
@@ -1401,10 +1724,9 @@ Las dos fases de optimización están **cerradas y confirmadas sobre 8 000 pasos
 **0.013 %** y la divergencia residual **bajando un 11.7 %**. Ver "Dónde se va el
 tiempo" y la sección de la fase 2. Lo siguiente:
 
-0. **Medir qué le hace la cola del TE a Cl/Cd.** Es lo único que queda abierto
-   del cambio del 21-sep: la malla es buena y la geometría añadida está acotada y
-   avisada, pero **el efecto en las fuerzas no está medido**. AG24 añade 0.39 % de
-   cuerda, NACA_0012 0.96 %. Un par de corridas contra el caso afilado lo cierra.
+0. ~~**Medir qué le hace la cola del TE a Cl/Cd.**~~ **Hecho (2026-10-16)**: Cl −3.5 % en
+   NACA_0012, −1.1 % en AG24; la base recta es ahora el defecto. Ver "Borde de salida recto".
+   Queda: bases > 0.6 % de cuerda siguen con cola (necesitan multibloque).
 1. **La presión es ahora la etapa más cara** (34.58 ms, 41.2 % del paso). Es un
    solo campo, así que no hay nada que fundir: el margen está en el número de
    iteraciones del PCG, no en los kernels.
@@ -1413,12 +1735,14 @@ tiempo" y la sección de la fase 2. Lo siguiente:
    punto fijo de la corrección diferida no depende del número de iteraciones
    (orden 2.00 difusivo / 2.02 convectivo con 0, 1 y 2), pero cambia la física
    discreta y necesita su propia validación larga.
-3. **Portar SA-BC al curvo.** Sigue siendo la prioridad de física. Es la causa
-   medida del −17 % de Cl y del +15 % de Cd contra XFOIL: el SA es turbulento
-   desde el borde de ataque y XFOIL transiciona en x/c=0.27–0.37. El modelo ya
-   está implementado y validado en el cartesiano (`transition_model="sa_bc"`, γ
-   algebraica de Bas-Cakmakcıoğlu modulando solo la producción); hay que
-   trasladarlo a `curvo/turbulencia.py`. **No tocar el esquema antes de esto.**
+3. ~~**Portar SA-BC al curvo.**~~ **Hecho, y con más que SA-BC**: `curvo/transicion.py`
+   trae γ-Reθ de Langtry-Menter acoplado a SA (variante γ-SA de Medida & Baeder)
+   **y** SA-BC como línea de comparación. Ver la sección "Transición" más arriba.
+   Queda **cerrar la validación 6** (cuatro corridas a t\*=20 + las dos polares) y
+   citar la tabla; y pendiente, como fase propia, la **placa plana T3A/T3A- de
+   ERCOFTAC**, que es lo que separa "implementado" de "validado" y necesita malla
+   rectangular (con la trampa ya conocida de que el borde de ataque no puede ir
+   en la entrada).
 4. **Cerrar F6: validación externa del cilindro.** Es lo único de la fase que
    queda. Referencia a tener presente: el cartesiano 2D daba Cd 1.5–1.67 frente a
    1.1–1.2 experimental (+25–40 %) con St 0.20 correcto, así que un Cd alto ahí

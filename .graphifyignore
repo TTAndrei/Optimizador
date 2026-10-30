@@ -1,0 +1,20 @@
+# PDFs del TFG (duplican los .txt/.md) y borradores de la memoria
+docs/tfg/*.pdf
+docs/tfg/*.txt
+
+# Logs numéricos crudos
+Sim_Cartesiano/validacion_resultados/*.txt
+
+# Ya se lee entero al inicio de cada sesión
+RESUMEN.md
+
+# Prompts para otros chats
+docs/PROMPT_TFG.md
+docs/PROMPT_project_multigrid.txt
+
+# Ruido de resultados
+estadisticas.txt
+PROGRESO.txt
+cl_cd_trace.txt
+requirements.txt
+_archivo_*/

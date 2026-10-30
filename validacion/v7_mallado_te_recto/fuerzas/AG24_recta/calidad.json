@@ -1,0 +1,29 @@
+{
+ "n_celdas": 37926.0,
+ "j_min": 7.605337784457461e-09,
+ "j_negativos": 0.0,
+ "ortogonalidad_pared_min": 83.08478831657933,
+ "ortogonalidad_esquina_te": 43.562832248834894,
+ "ortogonalidad_p5": 88.1472609905742,
+ "ortogonalidad_p50": 89.8815200092908,
+ "crecimiento_max": 1.3875430091179648,
+ "aspecto_p90": 100.13865698761946,
+ "aspecto_max": 751.8551313028486,
+ "oblicuidad_p99": 0.19584741474493786,
+ "oblicuidad_max": 0.9846236449229283,
+ "dn_pared_min": 7.780222664185773e-05,
+ "dn_pared_max": 0.00013322877501808608,
+ "dn_max": 0.8505574459382682,
+ "ds_max": 2.0585213326412344,
+ "radio_le": 0.004500117493710888,
+ "dn_sobre_radio_le": 0.029605621454168507,
+ "div_uinf": 2.0469737016526324e-16,
+ "div_uinf_rel": 1.006596194054736e-15,
+ "cola_rel": 0.0,
+ "fallos": [],
+ "avisos": [
+  "crecimiento normal 1.39"
+ ],
+ "valida": 1.0,
+ "buena": 0.0
+}

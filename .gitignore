@@ -89,6 +89,8 @@ Sim_Cartesiano/results/gui_demo/capturas/
 *.mov
 *.webm
 *.mkv
+*.dat
+*.npz
 
 # Campos de velocidad/presion: 2.1 GB de volcados u/v/p/mascara. Regenerables
 # desde la geometria y el json de cada caso. Las *_series.npz (KB) y los json de

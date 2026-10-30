@@ -65,6 +65,15 @@ def test_areas_de_cara_cierran_el_volumen(malla_naca):
 # ---------------------------------------------------------------------------
 # Validez geometrica
 # ---------------------------------------------------------------------------
+def test_pajarita_con_area_positiva_cuenta_como_plegada():
+    """Un cuadrilatero cruzado puede tener area neta positiva; `calidad()` cuenta
+    las celdas plegadas con `jacobiano_de_esquina`, que si lo caza."""
+    X = np.array([[0.0, 4.0], [1.0, 0.0]])
+    Y = np.array([[0.0, 0.0], [2.0, 1.0]])
+    assert M.metricas(X, Y)["J"][0, 0] > 0.0
+    assert M.jacobiano_de_esquina(X, Y)[0, 0] < 0.0
+
+
 @pytest.mark.parametrize("nombre", PERFILES)
 def test_perfiles_reales_dan_malla_utilizable(nombre):
     """Los perfiles reales del repo se mallan sin celdas cruzadas."""
@@ -77,26 +86,25 @@ def test_perfiles_reales_dan_malla_utilizable(nombre):
 
 @pytest.mark.parametrize("nombre", PERFILES_ROMOS)
 def test_base_roma_sin_cola_no_se_malla(nombre):
-    """La cola de cierre es lo que hace mallable un borde de salida romo.
+    """La marcha sola no malla la base plana; la base recta (parche eliptico) si.
 
     Colgar el corte de estela del punto medio de la base plana (`cola_te = 0`)
-    deja un nodo de 90 grados que la marcha no puede abanicar, y el jacobiano
-    sale negativo en las dos uniones base-estela. Con la cola, cero celdas
-    cruzadas. Ver `malla.COLA_TE`.
+    deja una esquina concava de 90 grados a cada lado que la marcha hiperbolica
+    no resuelve: celdas plegadas en las dos uniones base-estela. Ver BASE_RECTA.
 
     El test fija el mecanismo, no solo el sintoma: comprueba que las celdas
-    cruzadas de `cola_te = 0` estan **en el borde de salida**, no en el morro.
+    plegadas de la marcha sola estan **en el borde de salida**, no en el morro.
     """
     px, py = _perfil(nombre)
-    X, Y, info = M.generar_c(px, py, cola_te=0.0)
-    J = M.metricas(X, Y)["J"]
-    malas = np.argwhere(J <= 0.0)
+    X, Y, info = M.generar_c(px, py, cola_te=0.0, base_recta=False)
+    malas = np.argwhere(M.jacobiano_de_esquina(X, Y) <= 0.0)
     assert len(malas), "sin cola la base plana tiene que plegar la marcha"
     i0, i1 = info["perfil"]
     assert all(abs(i - i0) < 16 or abs(i - (i1 - 1)) < 16 for _, i in malas), malas
 
-    X, Y, _ = M.generar_c(px, py)
-    q = M.calidad(X, Y)
+    X, Y, info = M.generar_c(px, py)
+    assert info["te_modelo"] == "recta" and info["cola_rel"] == 0.0
+    q = M.calidad(X, Y, perfil=info)
     assert q["j_negativos"] == 0, q["fallos"]
     assert q["valida"], q["fallos"]
 
@@ -127,8 +135,45 @@ def test_te_afilado_no_pasa_por_la_cola():
     px, py = _perfil("NACA_0012_sharp")
     X0, Y0, i0 = M.generar_c(px, py, cola_te=0.0)
     X1, Y1, i1 = M.generar_c(px, py, cola_te=8.0)
-    assert i0["n_base"] == 0 and i1["cola_rel"] == 0.0
+    X2, Y2, i2 = M.generar_c(px, py, base_recta=False)
+    assert i0["n_base"] == 0 and i1["cola_rel"] == 0.0 and i0["te_modelo"] == "afilado"
     assert np.array_equal(X0, X1) and np.array_equal(Y0, Y1)
+    assert np.array_equal(X0, X2) and np.array_equal(Y0, Y2)
+
+
+@pytest.mark.parametrize("nombre", PERFILES_ROMOS)
+def test_base_recta_es_la_base_real(nombre):
+    """j=0 es la base plana entre las dos esquinas reales, y la primera capa
+    sobre ella tiene el paso de pared pedido (el y+ no cambia)."""
+    px, py = _perfil(nombre)
+    X, Y, info = M.generar_c(px, py)
+    i0, i1 = info["perfil"]
+    nb = info["n_base"]
+    assert np.hypot(X[0, i0 + nb] - px[-1], Y[0, i0 + nb] - py[-1]) < 1e-12   # esquina intrados
+    assert np.hypot(X[0, i1 - 1 - nb] - px[0], Y[0, i1 - 1 - nb] - py[0]) < 1e-12
+    base = np.column_stack([X[0, i0:i0 + nb + 1], Y[0, i0:i0 + nb + 1]])
+    d = base[-1] - base[0]
+    assert np.abs(d[0] * (base[:, 1] - base[0, 1]) - d[1] * (base[:, 0] - base[0, 0])).max() < 1e-15
+    dn = np.hypot(X[1, i0 + 1:i0 + nb] - X[0, i0 + 1:i0 + nb], Y[1, i0 + 1:i0 + nb] - Y[0, i0 + 1:i0 + nb])
+    assert np.allclose(dn, M.DN_PARED, rtol=1e-6)
+
+
+def test_base_recta_mantiene_la_simetria():
+    """NACA_0012 romo: la malla sigue siendo espejo, asi que Cl = 0 a alfa = 0 es exacto."""
+    X, Y, info = M.generar_c(*_perfil("NACA_0012"))
+    assert info["te_modelo"] == "recta"
+    assert np.abs(Y + Y[:, ::-1]).max() < 1e-11
+    assert np.abs(X - X[:, ::-1]).max() < 1e-11
+
+
+def test_base_gruesa_vuelve_a_la_cola():
+    """Por encima de GAP_RECTA_MAX la base recta no es valida y se usa la cola, avisando."""
+    px, py = _perfil("NACA_0012")
+    x0 = px.min()
+    py = py + np.sign(py) * 0.5 * 1.0e-2 * (px - x0) / (px.max() - x0)   # gap ~1.2 % de cuerda
+    X, Y, info = M.generar_c(px, py)
+    assert info["gap_rel"] > M.GAP_RECTA_MAX
+    assert info["te_modelo"] == "cola" and info["cola_rel"] > 0.0
 
 
 def test_paso_de_pared_es_el_pedido(malla_naca):

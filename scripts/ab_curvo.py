@@ -23,7 +23,7 @@ from curvo import malla as M, fuerzas as fz, proyeccion as pr
 from curvo.solver import Solver
 
 CASO = dict(perfil="NACA_0012_sharp", alfa=5.0, re=1.0e5, u_inf=1.0,
-            dt=2.5e-3, pasos=800, cada=20)
+            dt=2.5e-3, pasos=800, cada=20, transicion="none", tu_inf=0.1)
 BC = dict(oeste=None, este=None)
 
 COLUMNAS = ("t Cl_sup Cl_dcp Cl_circ Cd Cd_p Cd_v Cm dCp_TE disp_gamma nut_nu "
@@ -46,7 +46,8 @@ def correr(destino, **cambios):
     px, py = M.leer_dat(os.path.join("profiles", c["perfil"]))
     X, Y, info = M.generar_c(px, py)
     s = Solver(X, Y, info, nu=nu, u_inf=c["u_inf"], alfa=c["alfa"], dt=c["dt"],
-               xp=cp, dtype=np.float32, turbulento=True, cronometro=True)
+               xp=cp, dtype=np.float32, turbulento=True, cronometro=True,
+               transicion=c["transicion"], tu_inf=c["tu_inf"])
     print("malla %s  %d celdas" % (X.shape, s.met.J.size), flush=True)
 
     hist, factores, ciclos_v = [], [], []
@@ -171,10 +172,13 @@ def comparar(base, variante):
         print("%-18s %16.9g %16.9g %9.4f%%%s" % (k, ma[k], mb[k], d, aviso))
 
     print("\netapas (ms/paso)")
+    # Una etapa puede existir en una corrida y no en la otra: el modelo de
+    # transicion anade `transicion` y sin el no esta. Se cuenta como 0 ms.
     for etapa in sorted(set(ma["reparto"]) | set(mb["reparto"])):
-        a = ma["reparto"][etapa]["ms_por_paso"]
-        b = mb["reparto"][etapa]["ms_por_paso"]
-        print("  %-12s %7.2f -> %7.2f   x%.3f" % (etapa, a, b, a / b))
+        a = ma["reparto"].get(etapa, {}).get("ms_por_paso", 0.0)
+        b = mb["reparto"].get(etapa, {}).get("ms_por_paso", 0.0)
+        print("  %-12s %7.2f -> %7.2f   %s"
+              % (etapa, a, b, "x%.3f" % (a / b) if a and b else "--"))
 
     print("\npeor desviacion de una columna fisica: %.4f %%  (puerta 0.05 %%)"
           % peor_fisica)

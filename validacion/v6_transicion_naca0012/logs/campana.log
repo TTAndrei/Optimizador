@@ -1,0 +1,25 @@
+=== sa (none Tu=0.371) 20:57:03 ===
+OK sa
+  momento       39.0 %   21.31 ms/paso
+  presion       34.0 %   18.58 ms/paso
+  turbulencia   26.9 %   14.70 ms/paso
+201 marcos, 401 filas de historia, 452 s  |  17.68 it/s (mediana 17.74, min 15.31, max 19.90)
+=== sabc (sa_bc Tu=0.371) 21:04:37 ===
+OK sabc
+  presion       36.0 %   20.39 ms/paso
+  turbulencia   24.9 %   14.10 ms/paso
+  transicion     1.5 %    0.88 ms/paso
+201 marcos, 401 filas de historia, 471 s  |  16.97 it/s (mediana 17.02, min 14.52, max 19.69)
+=== gr_n5 (gamma_retheta Tu=0.371) 21:12:30 ===
+OK gr_n5
+  momento       25.2 %   22.88 ms/paso
+  presion       24.3 %   22.06 ms/paso
+  turbulencia   16.8 %   15.30 ms/paso
+201 marcos, 401 filas de historia, 754 s  |  10.61 it/s (mediana 10.93, min 7.68, max 12.62)
+=== gr_n9 (gamma_retheta Tu=0.070) 21:25:05 ===
+OK gr_n9
+  momento       25.2 %   20.63 ms/paso
+  presion       24.5 %   20.02 ms/paso
+  turbulencia   16.6 %   13.61 ms/paso
+201 marcos, 401 filas de historia, 679 s  |  11.79 it/s (mediana 11.78, min 10.65, max 13.03)
+=== campana terminada 21:36:26 ===

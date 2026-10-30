@@ -26,6 +26,17 @@ def test_caso_roundtrip_y_defaults(tmp_path):
     assert cargado.argumentos_malla()["dn_max"] == float("inf")
 
 
+def test_caso_antiguo_conserva_la_cola(tmp_path):
+    """Un caso guardado antes de la base recta se carga con su malla de entonces."""
+    import json
+    ruta = tmp_path / "caso.json"
+    datos = caso_pequeno().a_dict()
+    del datos["malla"]["base_recta"]
+    ruta.write_text(json.dumps(datos), encoding="utf-8")
+    assert Caso.cargar(ruta).malla["base_recta"] is False
+    assert Caso().malla["base_recta"] is True
+
+
 def test_caso_rechaza_perfil_inexistente():
     with pytest.raises(CasoError, match="no existe el perfil"):
         Caso(perfil="no-existe.dat").validar(RAIZ)

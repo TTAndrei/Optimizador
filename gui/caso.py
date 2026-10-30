@@ -33,6 +33,7 @@ class Caso:
         "ancho_te": 0.05,
         "ajustar_dn_pared": 0.0,
         "cola_te": 4.0,
+        "base_recta": True,
         "dn_max": None,
         "n_capas_pared": 15,
         "crecimiento_pared": 1.0,
@@ -51,6 +52,8 @@ class Caso:
         "correcciones_p": 1,
         "turbulento": True,
         "nu_tilde_inf": 3.0,
+        "transicion": "gamma_retheta",
+        "ncrit": 9.0,
     })
     ejecucion: dict[str, Any] = field(default_factory=lambda: {
         "pasos": 1000,
@@ -116,6 +119,10 @@ class Caso:
             valor = self.malla.get(nombre)
             if valor is None or valor < 0:
                 errores.append(f"malla.{nombre} debe ser mayor o igual que cero")
+        if self.solver.get("transicion") not in {"none", "gamma_retheta"}:
+            errores.append("solver.transicion no es valida")
+        if self.solver.get("ncrit") is None:
+            errores.append("solver.ncrit es obligatorio")
         if self.ejecucion.get("backend") not in {"numpy", "cupy"}:
             errores.append("ejecucion.backend debe ser numpy o cupy")
         if self.ejecucion.get("dtype") not in {"float32", "float64"}:
@@ -160,8 +167,15 @@ class Caso:
         base = cls()
         if "malla" in datos:
             base.malla.update(datos["malla"])
+            # Casos guardados antes de la base recta: su malla era la de la cola.
+            if "base_recta" not in datos["malla"]:
+                base.malla["base_recta"] = False
         if "solver" in datos:
             base.solver.update(datos["solver"])
+            # Casos guardados antes de pedir Ncrit en vez de Tu.
+            tu_inf = base.solver.pop("tu_inf", None)
+            if tu_inf is not None and "ncrit" not in datos["solver"]:
+                base.solver["ncrit"] = -8.43 - 2.4 * float(np.log(tu_inf / 100.0))
         if "ejecucion" in datos:
             base.ejecucion.update(datos["ejecucion"])
         if "perfil" in datos:

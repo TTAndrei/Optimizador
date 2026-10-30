@@ -7,6 +7,7 @@ import sys
 
 from PyQt6 import QtCore, QtGui, QtWidgets
 
+from .campana import PanelCampana
 from .caso import Caso, CasoError, previsualizar_malla
 from .grafica import GraficaFuerzas
 from .params_spec import PERFIL, PESTANAS
@@ -36,7 +37,8 @@ class Ventana(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Solver curvilineo | perfiles alares")
-        self.resize(1480, 900)
+        pantalla = QtWidgets.QApplication.primaryScreen().availableGeometry()
+        self.resize(min(1480, pantalla.width()), min(900, pantalla.height()))
         self.caso = Caso()
         self.runner = Runner(self)
         self.runner.campo.connect(self._campo)
@@ -69,10 +71,22 @@ class Ventana(QtWidgets.QMainWindow):
         derecha_layout.setSpacing(10)
         derecha_layout.addLayout(self._crear_barra_visualizacion())
         derecha_layout.addWidget(self.visor, 1)
-        derecha_layout.addWidget(self.grafica, 0)
+        # resultados junto a su grafica: a la izquierda no caben con las pestanas
+        fila = QtWidgets.QHBoxLayout()
+        fila.addWidget(self.grafica, 1)
+        metricas = self._grupo_metricas()
+        metricas.setFixedWidth(340)
+        fila.addWidget(metricas, 0)
+        derecha_layout.addLayout(fila, 0)
+        derecha_layout.addWidget(self._log_view, 0)
         central.addWidget(derecha)
         central.setSizes((430, 1050))
-        self.setCentralWidget(central)
+        self.campana = PanelCampana()
+        self.campana.simular_perfil.connect(self._simular_perfil)
+        self._modos = QtWidgets.QTabWidget()
+        self._modos.addTab(central, "Simulacion")
+        self._modos.addTab(self.campana, "Optimizacion")
+        self.setCentralWidget(self._modos)
         self.setStyleSheet("""
             QMainWindow, QWidget { background: #f5f7fa; color: #18212f; }
             QGroupBox {
@@ -83,6 +97,7 @@ class Ventana(QtWidgets.QMainWindow):
                 font-weight: 600;
             }
             QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; }
+            QGroupBox[plegado="true"] { border: none; padding-top: 0px; margin-top: 18px; }
             QGroupBox::indicator { width: 11px; height: 11px; }
             QTabWidget::pane {
                 border: 1px solid #c8d1dc;
@@ -143,7 +158,6 @@ class Ventana(QtWidgets.QMainWindow):
         exterior.addWidget(self._pestanas, 1)
 
         exterior.addWidget(self._grupo_calidad())
-        exterior.addWidget(self._grupo_metricas())
 
         acciones = QtWidgets.QGridLayout()
         self._boton_preview = QtWidgets.QPushButton("Previsualizar")
@@ -161,8 +175,13 @@ class Ventana(QtWidgets.QMainWindow):
         self._log_view = QtWidgets.QPlainTextEdit(readOnly=True)
         self._log_view.setMaximumBlockCount(700)
         self._log_view.setFixedHeight(96)
-        exterior.addWidget(self._log_view)
-        return contenedor
+        # en pantallas bajas el panel hace scroll en vez de montar los cuadros
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(contenedor)
+        return scroll
 
     def _grupo_perfil(self):
         caja = QtWidgets.QGroupBox("Perfil y caso")
@@ -210,11 +229,15 @@ class Ventana(QtWidgets.QMainWindow):
         caja = QtWidgets.QGroupBox(nombre)
         caja.setCheckable(True)
         caja.setChecked(abierto)
-        form = QtWidgets.QFormLayout(caja)
+        # el cuerpo va en su widget: oculto, el marco se queda en el alto del titulo
+        cuerpo = QtWidgets.QWidget()
+        exterior = QtWidgets.QVBoxLayout(caja)
+        exterior.setContentsMargins(0, 0, 0, 0)
+        exterior.addWidget(cuerpo)
+        form = QtWidgets.QFormLayout(cuerpo)
         form.setFieldGrowthPolicy(QtWidgets.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.setContentsMargins(10, 6, 10, 8)
         form.setSpacing(5)
-        cuerpo = []
         for clave, etiqueta, tipo, ayuda, *resto in entradas:
             grupo = self._grupo_de_clave(clave)
             if grupo is None:
@@ -226,12 +249,13 @@ class Ventana(QtWidgets.QMainWindow):
                 widget.setToolTip(ayuda)
             titulo.setCursor(QtGui.QCursor(QtCore.Qt.CursorShape.WhatsThisCursor))
             form.addRow(titulo, editor)
-            cuerpo += [titulo, editor]
+
         def plegar(visible):
-            for widget in cuerpo:
-                widget.setVisible(visible)
-            # Sin el tope, un bloque cerrado deja el marco vacio ocupando sitio.
-            caja.setMaximumHeight(16777215 if visible else 26)
+            cuerpo.setVisible(visible)
+            caja.setProperty("plegado", not visible)
+            caja.style().unpolish(caja)
+            caja.style().polish(caja)
+            caja.setMaximumHeight(16777215 if visible else caja.minimumSizeHint().height())
 
         caja.toggled.connect(plegar)
         plegar(abierto)
@@ -243,8 +267,11 @@ class Ventana(QtWidgets.QMainWindow):
             editor.stateChanged.connect(self._programar_preview)
             return editor
         if tipo == "c":
+            # Opcion = valor o (valor, etiqueta): el caso guarda el valor.
             editor = QtWidgets.QComboBox()
-            editor.addItems(tuple(opciones))
+            for opcion in opciones:
+                valor, etiqueta = opcion if isinstance(opcion, tuple) else (opcion, opcion)
+                editor.addItem(etiqueta, valor)
             editor.currentTextChanged.connect(self._programar_preview)
             return editor
         editor = QtWidgets.QLineEdit()
@@ -284,6 +311,9 @@ class Ventana(QtWidgets.QMainWindow):
             ("dn_sobre_radio_le", "dn/r LE",
              "Paso de pared dividido por el radio del morro. Por encima de 0.5 la "
              "primera celda envuelve el borde de ataque entero."),
+            ("ortogonalidad_esquina_te", "Ort. esquina TE",
+             "Ortogonalidad de pared en las 4 esquinas de la base recta. ~45 grados "
+             "es el limite de una malla monobloque; solo bloquea por debajo de 30."),
             ("cola_rel", "Cola TE [c]",
              "Longitud de la cola de cierre del borde de salida romo, en cuerdas. "
              "Es geometria inventada: avisa por encima del 1 % de cuerda."),
@@ -320,18 +350,26 @@ class Ventana(QtWidgets.QMainWindow):
                 ("iter", "Iteracion"),
                 ("it_s", "Iter/s"),
                 ("Cl", "Cl"),
+                ("Cl_media", "Cl media"),
                 ("Cd", "Cd"),
+                ("Cd_media", "Cd media"),
+                ("Cm", "Cm"),
+                ("Cm_media", "Cm media"),
+                ("x_tr_sup", "x_tr extrados"),
+                ("x_tr_inf", "x_tr intrados"),
                 ("div", "Divergencia"),
                 ("speed_max", "|u|max"))):
             fila, columna = divmod(indice, 2)
             label = QtWidgets.QLabel("-")
-            label.setAlignment(QtCore.Qt.AlignmentFlag.AlignRight)
+            label.setAlignment(QtCore.Qt.AlignmentFlag.AlignRight | QtCore.Qt.AlignmentFlag.AlignVCenter)
             label.setTextInteractionFlags(QtCore.Qt.TextInteractionFlag.TextSelectableByMouse)
             self._metricas_labels[clave] = label
             grid.addWidget(QtWidgets.QLabel(etiqueta), fila, 2 * columna)
             grid.addWidget(label, fila, 2 * columna + 1)
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
+        grid.setColumnMinimumWidth(2, 90)
+        grid.setRowStretch(fila + 1, 1)
         return caja
 
     def _crear_barra_visualizacion(self):
@@ -368,7 +406,7 @@ class Ventana(QtWidgets.QMainWindow):
             if isinstance(editor, QtWidgets.QCheckBox):
                 editor.setChecked(bool(valor))
             elif isinstance(editor, QtWidgets.QComboBox):
-                editor.setCurrentText(str(valor))
+                editor.setCurrentIndex(editor.findData(valor))
             else:
                 editor.setText(_formatear_valor(valor))
         self._actualizando_ui = False
@@ -383,7 +421,7 @@ class Ventana(QtWidgets.QMainWindow):
             if isinstance(editor, QtWidgets.QCheckBox):
                 valor = editor.isChecked()
             elif isinstance(editor, QtWidgets.QComboBox):
-                valor = editor.currentText()
+                valor = editor.currentData()
             else:
                 texto = editor.text().strip()
                 if clave == "dn_max" and texto.lower() in {"", "inf", "infinito", "none"}:
@@ -520,7 +558,29 @@ class Ventana(QtWidgets.QMainWindow):
     def _log(self, texto):
         self._log_view.appendPlainText(texto)
 
+    def _simular_perfil(self, ruta, cfg):
+        """Perfil de una campana a la pestana de simulacion, con el caso de la campana."""
+        if self._perfil.findText(ruta) < 0:
+            self._perfil.addItem(ruta)
+        self.caso.perfil = ruta
+        self.caso.solver.update(alfa=cfg["alfas"][0], nu=cfg["u_inf"] / cfg["re"],
+                                ncrit=cfg["ncrit"], transicion=cfg["transicion"])
+        self._sincronizar_ui()
+        self._modos.setCurrentIndex(0)
+        self._previsualizar()
+
     def closeEvent(self, event):
+        if self.runner.activo():
+            r = QtWidgets.QMessageBox.question(
+                self, "Simulacion en curso",
+                "Hay una simulacion corriendo. Cerrar la detiene. Cerrar igualmente?")
+            if r != QtWidgets.QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
+            self.runner.matar()
+        aviso = self.campana.al_cerrar()
+        if aviso:
+            QtWidgets.QMessageBox.information(self, "Optimizacion", aviso)
         self.runner.close()
         super().closeEvent(event)
 

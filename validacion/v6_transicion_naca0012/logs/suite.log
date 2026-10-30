@@ -1,0 +1,40 @@
+....................................................................F... [ 37%]
+........................................................................ [ 74%]
+.................................................                        [100%]
+=================================== FAILURES ===================================
+______________________ test_float32_da_la_misma_respuesta ______________________
+
+    def test_float32_da_la_misma_respuesta():
+        """La precision con la que corre el solver. Lo que se pide es el epsilon de f32.
+    
+        La 3070 Ti hace fp64 a 1/64 de fp32, asi que float64 en GPU es mas lento que
+        la CPU y float32 es la unica opcion util. F1 ya midio que la conservacion
+        aguanta (5.1e-8); aqui se comprueba que tambien aguantan la matriz, el
+        multigrid y la proyeccion completa.
+        """
+        px, py = M.leer_dat(os.path.join(RAIZ, "profiles", "NACA_0012_sharp"))
+        X, Y, info = M.generar_c(px, py)
+        salida = {}
+        for tipo in (np.float64, np.float32):
+            met = Metrica(cp.asarray(X, dtype=tipo), cp.asarray(Y, dtype=tipo))
+            corte = cv.corte_de_estela(info, met.nx, xp=cp)
+            m_xi, m_eta = cv.flujos_de_campo(
+                met, lambda x, y: (cp.ones_like(x), cp.zeros_like(x)))
+            m_eta = m_eta.copy()
+            m_eta[0] = cp.where(corte, m_eta[0], 0.0)
+            mx, me, p, _ = pr.proyectar(met, m_xi, m_eta, bc=BC_P, corte=corte,
+                                        correcciones=4)
+            d = op.divergencia(mx, me)
+            esc = (cp.abs(mx[:, 1:]) + cp.abs(mx[:, :-1])
+                   + cp.abs(me[1:]) + cp.abs(me[:-1]))
+            salida[tipo] = p, float(cp.abs(d / cp.maximum(esc, 1e-30)).max())
+    
+        p64, div64 = salida[np.float64]
+        p32, div32 = salida[np.float32]
+>       assert div64 < 1e-9
+E       assert 3.3186512493678184e-09 < 1e-09
+
+tests/test_curvo_gpu.py:339: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_curvo_gpu.py::test_float32_da_la_misma_respuesta - assert 3...
+1 failed, 192 passed in 433.66s (0:07:13)

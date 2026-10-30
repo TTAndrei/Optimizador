@@ -61,7 +61,7 @@ from . import conveccion as cv
 from . import operadores as op
 
 __all__ = ["CONSTANTES", "distancia_a_pared", "viscosidad_turbulenta",
-           "terminos", "fuente_logistica", "avanzar_sa"]
+           "vorticidad", "terminos", "fuente_logistica", "avanzar_sa"]
 
 CONSTANTES = {
     "cb1": 0.1355,
@@ -113,7 +113,7 @@ def viscosidad_turbulenta(nu_tilde, nu, xp=np):
     return nu_tilde * chi3 / (chi3 + c["cv1"] ** 3)
 
 
-def terminos(nt, om, d, nu, xp=np):
+def terminos(nt, om, d, nu, xp=np, g_prod=None, g_dest=None):
     """Terminos algebraicos del modelo: `(produccion, destruccion, fv1)`.
 
     Separados del transporte para poder comprobarlos solos. La prueba que los
@@ -121,6 +121,11 @@ def terminos(nt, om, d, nu, xp=np):
     y `omega = u_t / (kappa d)`, produccion, destruccion y difusion se cancelan
     exactamente, y esa cancelacion es justo la definicion de `c_w1`. Si `S~`, `r`
     o `f_w` estan mal, no cierra.
+
+    `g_prod` y `g_dest` son los factores de intermitencia del modelo de
+    transicion (`curvo/transicion.py`), que multiplican produccion y destruccion
+    por separado. Con los dos a `None` -- el caso totalmente turbulento -- no se
+    toca nada y el resultado es **bit a bit** el de siempre.
     """
     c = CONSTANTES
     chi = xp.clip(nt / nu, 0.0, c["chi_max"])
@@ -137,12 +142,16 @@ def terminos(nt, om, d, nu, xp=np):
     g = r + c["cw2"] * (r ** 6 - r)
     fw = g * ((1.0 + c["cw3"] ** 6) / (g ** 6 + c["cw3"] ** 6)) ** (1.0 / 6.0)
 
-    return (c["cb1"] * s_tilde * nt,          # produccion
-            c["cw1"] * fw * nt * nt * d2_inv,  # destruccion
-            fv1)
+    prod = c["cb1"] * s_tilde * nt
+    dest = c["cw1"] * fw * nt * nt * d2_inv
+    if g_prod is not None:
+        prod = g_prod * prod
+    if g_dest is not None:
+        dest = g_dest * dest
+    return prod, dest, fv1
 
 
-def fuente_logistica(nt, om, d, nu, dt, xp=np):
+def fuente_logistica(nt, om, d, nu, dt, xp=np, g_prod=None, g_dest=None):
     """`nu_tilde` tras integrar solo la parte fuente, en forma cerrada.
 
     La fuente del modelo es `a nt - b nt^2` con `a = c_b1 S~` y
@@ -162,6 +171,13 @@ def fuente_logistica(nt, om, d, nu, dt, xp=np):
     exacto -- finito salvo donde `nt` es cero, porque `b` lleva `f_w(nt)`
     congelada y se anula con ella. De ahi el suelo del denominador y el techo
     `chi_max`, que es el que ya declara el modelo como red de seguridad.
+
+    **El acoplo de transicion no rompe nada de esto.** `g_prod` y `g_dest`
+    (de `curvo/transicion.py`) escalan `a` y `b`, y la ecuacion sigue siendo la
+    misma logistica: positiva, monotona y acotada por `a/b` para cualquier `dt`.
+    Con `g_prod -> 0` queda `a = 0` y `nu_tilde` **decae**, que es lo que se
+    quiere en la region laminar. Con los dos a `None` el resultado es bit a bit
+    el de siempre.
     """
     c = CONSTANTES
     chi = xp.clip(nt / nu, 0.0, c["chi_max"])
@@ -180,6 +196,10 @@ def fuente_logistica(nt, om, d, nu, dt, xp=np):
 
     a = c["cb1"] * s_tilde
     b = c["cw1"] * fw * d2_inv
+    if g_prod is not None:
+        a = g_prod * a
+    if g_dest is not None:
+        b = g_dest * b
     z = a * dt
     dec = xp.exp(-z)
     g = dt * xp.where(z > 1e-4, (1.0 - dec) / xp.maximum(z, 1e-30),
@@ -188,7 +208,7 @@ def fuente_logistica(nt, om, d, nu, dt, xp=np):
                       c["chi_max"] * nu)
 
 
-def _vorticidad(met, u, v, bc_u, bc_v, corte=None):
+def vorticidad(met, u, v, bc_u, bc_v, corte=None):
     """|omega_z| = |dv/dx - du/dy| por celda, con el gradiente Green-Gauss."""
     dv_dx = op.gradiente(met, v, corte=corte, **bc_v)[0]
     du_dy = op.gradiente(met, u, corte=corte, **bc_u)[1]
@@ -197,7 +217,7 @@ def _vorticidad(met, u, v, bc_u, bc_v, corte=None):
 
 def avanzar_sa(met, nu_tilde, u, v, m_xi, m_eta, d, nu, dt, bc_u, bc_v,
                bc_sa=None, corte=None, correcciones=0, fijos=None,
-               activo=None):
+               activo=None, factores=None, om=None):
     """Un paso de `nu_tilde`. Devuelve `(nu_tilde, nu_t, info)`.
 
     `fijos` va tal cual a `conveccion.avanzar`: conteo fijo de ciclos V sin
@@ -213,17 +233,24 @@ def avanzar_sa(met, nu_tilde, u, v, m_xi, m_eta, d, nu, dt, bc_u, bc_v,
     anterior. Es Picard retrasado un paso, y marchando en el tiempo llega al
     mismo punto fijo -- medido encadenando sobre la solucion manufacturada,
     mismo error a seis decimales que con 1 o 2, orden 2.00 y 2.02.
+
+    `factores` es la pareja `(g_prod, g_dest)` del modelo de transicion, y `om`
+    la vorticidad ya calculada: `transicion.avanzar` corre antes en el paso y ya
+    ha hecho los gradientes de `u` y `v`, asi que no hace falta repetirlos.
     """
     xp = met.xp
     c = CONSTANTES
     nt = xp.maximum(nu_tilde, 0.0)
-    om = _vorticidad(met, u, v, bc_u, bc_v, corte)
+    if om is None:
+        om = vorticidad(met, u, v, bc_u, bc_v, corte)
+    g_prod, g_dest = factores if factores is not None else (None, None)
 
     # Produccion y destruccion juntas, integradas exactas como logistica. Se
     # pasan al transporte como el incremento equivalente: `dt * fuente` vale
     # `nt_fuente - nt >= -nt`, asi que el termino independiente sigue siendo
     # positivo y `nu_tilde` no puede cambiar de signo.
-    fuente = (fuente_logistica(nt, om, d, nu, dt, xp) - nt) / dt
+    fuente = (fuente_logistica(nt, om, d, nu, dt, xp, g_prod, g_dest)
+              - nt) / dt
 
     # c_b2 |grad nu_tilde|^2 / sigma, explicito. El resto de la difusion va en la
     # matriz, en forma conservativa y con el coeficiente por cara.

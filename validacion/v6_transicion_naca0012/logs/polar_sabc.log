@@ -1,0 +1,6 @@
+alfa  0.0  Cl 0.0001  Cd 0.01643  L/D   0.0  x_tr 0.929  t*=7.0  159s
+alfa  2.0  Cl 0.3748  Cd 0.01586  L/D  23.6  x_tr 0.753  t*=20.0 (NO convergida)  465s
+alfa  4.0  Cl 0.5063  Cd 0.01686  L/D  30.0  x_tr 0.512  t*=15.6  349s
+alfa  6.0  Cl 0.5944  Cd 0.02530  L/D  23.5  x_tr 0.832  t*=20.0 (NO convergida)  445s
+alfa  8.0  Cl 0.7359  Cd 0.03042  L/D  24.2  x_tr 0.106  t*=15.1  327s
+alfa 10.0  Cl 0.4881  Cd 0.09567  L/D   5.1  x_tr 0.096  t*=20.0 (NO convergida)  431s

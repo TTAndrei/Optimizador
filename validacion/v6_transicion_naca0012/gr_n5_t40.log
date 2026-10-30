@@ -1,0 +1,11 @@
+malla (99, 384)  37534 celdas  dominio 25.33 x 16.31  ortogonalidad pared 85.9  oblicuidad p99 0.0333
+transicion gamma_retheta, Tu = 0.371 %  ->  Re_theta_t inf = 956.4
+  t= 9.50  Cl 0.5671  Cd 0.01906  nut/nu  42.1  gamma 0.036  x_tr 0.000  320s
+  t=19.50  Cl 0.5805  Cd 0.01773  nut/nu  36.2  gamma 0.037  x_tr 0.000  651s
+  t=29.50  Cl 0.5772  Cd 0.01772  nut/nu  36.9  gamma 0.036  x_tr 0.000  978s
+  t=39.50  Cl 0.5769  Cd 0.01770  nut/nu  36.8  gamma 0.037  x_tr 0.000  1305s
+  transicion    34.0 %   27.82 ms/paso
+  momento       25.4 %   20.77 ms/paso
+  presion       23.8 %   19.49 ms/paso
+  turbulencia   16.7 %   13.65 ms/paso
+81 marcos, 801 filas de historia, 1321 s  |  12.11 it/s (mediana 12.22, min 10.71, max 12.99)

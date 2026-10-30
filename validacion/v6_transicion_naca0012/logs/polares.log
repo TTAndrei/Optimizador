@@ -1,0 +1,22 @@
+=== polar SA 21:58:20 ===
+alfa  0.0  Cl 0.0000  Cd 0.01659  L/D   0.0  x_tr nan  t*=5.1  145s
+alfa  2.0  Cl 0.2014  Cd 0.01702  L/D  11.8  x_tr nan  t*=16.4  381s
+alfa  4.0  Cl 0.4010  Cd 0.01830  L/D  21.9  x_tr nan  t*=20.0 (NO convergida)  468s
+alfa  6.0  Cl 0.5937  Cd 0.02062  L/D  28.8  x_tr nan  t*=20.0 (NO convergida)  458s
+alfa  8.0  Cl 0.7747  Cd 0.02431  L/D  31.9  x_tr nan  t*=20.0 (NO convergida)  434s
+alfa 10.0  Cl 0.9343  Cd 0.03020  L/D  30.9  x_tr nan  t*=15.2  322s
+=== polar gamma-Retheta Tu=0.070 22:35:10 ===
+alfa  0.0  Cl 0.0000  Cd 0.01620  L/D   0.0  x_tr 0.000  t*=6.2  210s
+alfa  2.0  Cl 0.3730  Cd 0.01515  L/D  24.6  x_tr nan  t*=18.0  610s
+alfa  4.0  Cl 0.5093  Cd 0.01645  L/D  31.0  x_tr nan  t*=15.6  526s
+alfa  6.0  Cl 0.6322  Cd 0.02058  L/D  30.7  x_tr nan  t*=20.0 (NO convergida)  673s
+alfa  8.0  Cl 0.7557  Cd 0.02826  L/D  26.7  x_tr nan  t*=13.3  448s
+alfa 10.0  Cl 0.8146  Cd 0.04540  L/D  17.9  x_tr nan  t*=20.0 (NO convergida)  656s
+=== comparar polares 23:27:14 ===
+| caso | dCl/dalfa | Cl(4) | Cd(4) | L/D max | x_tr(4) |
+|---|---|---|---|---|---|
+| none | 0.10025 | 0.4010 | 0.01830 | 31.9 | nan |
+| gamma_retheta_tu0.070 | 0.12733 | 0.5093 | 0.01645 | 31.0 | nan |
+| XFOIL N9 | 0.11107 | 0.5365 | 0.01520 | 35.3 | 0.37 aprox |
+
+/home/ttandrei/Proyectos/Optimizador/Optimizador/validacion/v6_transicion_naca0012/polares/polar.png

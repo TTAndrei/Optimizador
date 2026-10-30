@@ -1,0 +1,69 @@
+malla (99, 384)  37534 celdas
+61.25 ms/paso  16.33 it/s  (con cronometro 68.36)
+  momento       37.2 %   23.28 ms/paso
+  presion       36.7 %   22.95 ms/paso
+  turbulencia   26.2 %   16.37 ms/paso
+Cl 0.397184460  Cd 0.024984573  div_med 1.412e-05  tablero_p 8.3554e-05  factor 0.000
+malla (99, 384)  37534 celdas
+85.48 ms/paso  11.70 it/s  (con cronometro 98.98)
+  transicion    33.5 %   30.61 ms/paso
+  presion       25.2 %   23.04 ms/paso
+  momento       24.6 %   22.46 ms/paso
+  turbulencia   16.6 %   15.18 ms/paso
+Cl 0.395722698  Cd 0.025101233  div_med 1.617e-05  tablero_p 8.3844e-05  factor 0.000
+
+columna                      base         variante    peor Δ%
+t                               2                2    0.0000%  (diagnostico)
+Cl_sup                0.392460702      0.391181499    0.3259%
+Cl_dcp                0.390821809      0.389609766    0.3101%
+Cl_circ               0.310707744      0.310573159    0.0875%
+Cd                   0.0252209148     0.0253457715    5.2915%
+Cd_p                 0.0130740071      0.013002099    0.7538%
+Cd_v                 0.0121469077     0.0123436725    9.9986%
+Cm                 -0.00689296625    -0.0071221835    3.3254%
+dCp_TE              -0.0226067454    -0.0229555517    6.0042%
+disp_gamma            0.439381113      0.438096467    0.5931%
+nut_nu                  25.874647       26.6042509   64.4868%
+div                1.33799276e-05   1.56782608e-05  689.9341%
+it_s                   15.7128967        12.175518   49.1398%  (diagnostico)
+segundos               54.6706443        79.181438   46.9801%  (diagnostico)
+ciclos_poisson                  4                2  100.0000%  (diagnostico)
+gamma_0.15            0.178711891      0.178463057    0.2294%
+gamma_0.30            0.174725071      0.174570724    0.2915%
+gamma_0.60            0.164020002      0.164040983    2.5334%
+gamma_1.00            0.148851514      0.148917034    0.9636%
+gamma_1.50            0.110453025      0.110433243    6.2106%
+
+metrica                        base         variante         Δ%
+Cl                       0.39718446      0.395722698   -0.3680%  FUERA
+Cl_circ                 0.324435682       0.32419229   -0.0750%
+Cl_dcp                  0.395479577      0.394086211   -0.3523%
+Cd                     0.0249845729     0.0251012327    0.4669%  FUERA
+Cd_p                   0.0128619501     0.0127840759   -0.6055%
+Cd_v                   0.0121226228     0.0123171568    1.6047%
+Cm                   -0.00704808034   -0.00731955004    3.8517%  FUERA
+dCp_TE                -0.0230585113    -0.0235012397    1.9200%
+div_mediana          1.41177507e-05   1.61667685e-05   14.5138%
+div_max              0.000179785144   0.000616818725  243.0866%
+tablero_p            8.35544765e-05   8.38442185e-05    0.3468%
+tablero_u            9.67775692e-07   7.33717667e-07  -24.1852%
+tablero_v            1.81391594e-06   1.86159735e-06    2.6286%
+factor_pcg                        0                0       nan%
+ciclos_pcg                        2                2    0.0000%
+ms_por_paso              61.2462878       85.4768594   39.5625%
+it_s                     16.3275202       11.6990728  -28.3475%
+
+etapas (ms/paso)
+  momento        23.28 ->   22.46   x1.037
+  presion        22.95 ->   23.04   x0.996
+Traceback (most recent call last):
+  File "/home/ttandrei/Proyectos/Optimizador/Optimizador/scripts/ab_curvo.py", line 205, in <module>
+    main()
+    ~~~~^^
+  File "/home/ttandrei/Proyectos/Optimizador/Optimizador/scripts/ab_curvo.py", line 195, in main
+    comparar(*a.comparar)
+    ~~~~~~~~^^^^^^^^^^^^^
+  File "/home/ttandrei/Proyectos/Optimizador/Optimizador/scripts/ab_curvo.py", line 176, in comparar
+    a = ma["reparto"][etapa]["ms_por_paso"]
+        ~~~~~~~~~~~~~^^^^^^^
+KeyError: 'transicion'

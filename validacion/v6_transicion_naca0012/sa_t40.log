@@ -1,0 +1,10 @@
+malla (99, 384)  37534 celdas  dominio 25.33 x 16.31  ortogonalidad pared 85.9  oblicuidad p99 0.0333
+transicion none, Tu = 0.371 %
+  t= 9.50  Cl 0.4894  Cd 0.01993  nut/nu  37.3  gamma nan  x_tr nan  210s
+  t=19.50  Cl 0.4984  Cd 0.01932  nut/nu  38.0  gamma nan  x_tr nan  424s
+  t=29.50  Cl 0.4989  Cd 0.01928  nut/nu  38.1  gamma nan  x_tr nan  639s
+  t=39.50  Cl 0.4989  Cd 0.01928  nut/nu  38.1  gamma nan  x_tr nan  853s
+  momento       39.3 %   20.97 ms/paso
+  presion       33.7 %   17.97 ms/paso
+  turbulencia   27.0 %   14.40 ms/paso
+81 marcos, 801 filas de historia, 863 s  |  18.54 it/s (mediana 18.38, min 15.40, max 19.63)

@@ -12,6 +12,7 @@ import numpy as np
 from curvo import convergencia as cvg
 from curvo import fuerzas
 from curvo import malla
+from curvo import transicion as tr
 from curvo.solver import Solver
 from .caso import Caso
 from .snapshot import SnapshotWriter
@@ -38,6 +39,7 @@ def run(caso: Caso, raiz: str | Path | None = None) -> Path:
         json.dumps(_jsonable(calidad), indent=2), encoding="utf-8")
 
     solver_kwargs = dict(caso.solver)
+    solver_kwargs["tu_inf"] = tr.tu_de_ncrit(solver_kwargs.pop("ncrit"))
     backend = caso.ejecucion["backend"]
     xp = np
     if backend == "cupy":
@@ -63,7 +65,9 @@ def run(caso: Caso, raiz: str | Path | None = None) -> Path:
             metricas = _metricas(solver, info, caso)
             metricas["it_s"] = paso / max(time.perf_counter() - inicio, 1e-9)
             if paso % cada_historia == 0:
+                metricas.update(_transicion(solver, info))
                 historia.append(metricas)
+                metricas.update(_medias(historia))
                 _publicar(salida, writer, solver, metricas, Xpub, Ypub, paso)
                 if parada is not None and parada.anotar(
                         metricas["t"], metricas["Cl"], metricas["Cd"])["ok"]:
@@ -95,6 +99,11 @@ def run(caso: Caso, raiz: str | Path | None = None) -> Path:
         (salida / "reparto.json").write_text(
             json.dumps(_jsonable(solver.reparto()), indent=2), encoding="utf-8")
         print(f"[solver] terminado: {len(historia)} muestras, {marco} campos", flush=True)
+        if historia:
+            m = historia[-1]
+            print("[solver] media del ultimo cuarto: Cl=%+.5f Cd=%+.5f Cm=%+.5f | "
+                  "x_tr sup=%.3f inf=%.3f" % (m["Cl_media"], m["Cd_media"],
+                  m["Cm_media"], m["x_tr_sup"], m["x_tr_inf"]), flush=True)
     return salida
 
 
@@ -108,6 +117,25 @@ def _metricas(solver, info, caso):
             "Cl": e["superficie"], "Cd": f["Cd"], "Cm": f["Cm"],
             "div": solver.divergencia(), "speed_max": float(np.hypot(
                 campos["u"], campos["v"]).max())}
+
+
+def _transicion(solver, info):
+    # Donde se enciende nu_t (nu_t/nu = 1): gamma no sirve, vale 1 en la
+    # corriente libre. nan = laminar hasta el borde de salida.
+    if not solver.turbulento:
+        return {"x_tr_sup": float("nan"), "x_tr_inf": float("nan")}
+    x = tr.punto_de_transicion(solver.met, info, solver.nu_t / solver.nu, 1.0,
+                               solver.d_pared)
+    return {"x_tr_sup": x["sup"], "x_tr_inf": x["inf"]}
+
+
+def _medias(historia):
+    # Media sobre el ultimo cuarto del tiempo corrido: con transicion la burbuja
+    # respira (Cm +-4 %) y el valor instantaneo es un punto de la oscilacion.
+    t = historia[-1]["t"]
+    cola = [h for h in historia if h["t"] >= 0.75 * t]
+    return {n + "_media": float(np.mean([h[n] for h in cola]))
+            for n in ("Cl", "Cd", "Cm")}
 
 
 def _publicar(salida, writer, solver, metricas, X, Y, paso):

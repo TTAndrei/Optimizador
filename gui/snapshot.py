@@ -10,10 +10,11 @@ import uuid
 import numpy as np
 
 
-MAGIC = b"CURVOGUI1"
-HEADER = struct.Struct("<9s7i7f")
-# magic, pid, sequence, ny, nx, n_arrays, dtype_code, reserved,
-# iter, t, Cl, Cd, divergencia, iteraciones/s, velocidad maxima
+MAGIC = b"CURVOGUI2"
+METRICAS = ("iter", "t", "Cl", "Cd", "Cm", "div", "it_s", "speed_max",
+            "Cl_media", "Cd_media", "Cm_media", "x_tr_sup", "x_tr_inf")
+HEADER = struct.Struct("<9s7i%df" % len(METRICAS))
+# magic, pid, sequence, ny, nx, n_arrays, dtype_code, reserved, METRICAS
 DTYPE_CODE = {np.dtype("float32"): 1, np.dtype("float64"): 2}
 
 
@@ -85,10 +86,7 @@ class SnapshotWriter:
         return self._sequence
 
     def _write_header(self, sequence: int, metrics: dict) -> None:
-        valores = (float(metrics.get("iter", 0)), float(metrics.get("t", 0.0)),
-                   float(metrics.get("Cl", 0.0)), float(metrics.get("Cd", 0.0)),
-                   float(metrics.get("div", 0.0)), float(metrics.get("it_s", 0.0)),
-                   float(metrics.get("speed_max", 0.0)))
+        valores = [float(metrics.get(nombre, 0.0)) for nombre in METRICAS]
         HEADER.pack_into(self._meta.buf, 0, MAGIC, os.getpid(), sequence,
                          *self._shape, 5, DTYPE_CODE[self._dtype], 0, *valores)
 
@@ -112,7 +110,7 @@ class SnapshotReader:
 
     def read(self, metrics: dict[str, float | int] | None = None) -> Snapshot | None:
         first = HEADER.unpack_from(self._meta.buf)
-        magic, _pid, sequence, ny, nx, count, dtype_code, _, it, t, cl, cd, div, it_s, speed_max = first
+        magic, _pid, sequence, ny, nx, count, dtype_code, _, *valores = first
         if magic != MAGIC or sequence == 0 or sequence % 2:
             return None
         dtype = {value: key for key, value in DTYPE_CODE.items()}.get(dtype_code)
@@ -128,8 +126,8 @@ class SnapshotReader:
         if sequence != second_sequence or sequence <= self.last_sequence:
             return None
         self.last_sequence = sequence
-        datos = {"iter": int(it), "t": t, "Cl": cl, "Cd": cd,
-             "div": div, "it_s": it_s, "speed_max": speed_max}
+        datos = dict(zip(METRICAS, valores))
+        datos["iter"] = int(datos["iter"])
         datos.update(metrics or {})
         return Snapshot(sequence // 2, vertices[0], vertices[1], fields[0], fields[1],
                 fields[2], datos)
