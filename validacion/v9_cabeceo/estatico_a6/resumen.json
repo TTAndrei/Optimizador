@@ -1,0 +1,32 @@
+{
+ "args": {
+  "perfil": "NACA_0012_sharp",
+  "ley": "fijo",
+  "a0": 6.0,
+  "a1": 6.0,
+  "A": 2.0,
+  "k": 0.1,
+  "t0": 0.0,
+  "re": null,
+  "turbulento": false,
+  "dt": 0.002,
+  "t_final": 20.0,
+  "pasos_max": 10000,
+  "cada": 10,
+  "salida": "validacion/v9_cabeceo/estatico_a6",
+  "polar": null,
+  "estaticos": [],
+  "reanudar": false,
+  "cpu": false
+ },
+ "cuerda": 0.9999898825962242,
+ "nu": 1.4607e-05,
+ "re": 68459.6345995909,
+ "pasos_corridos": 10000,
+ "t_final": 20.0,
+ "segundos": 401.32869141399897,
+ "ms_por_paso": 40.132869141399894,
+ "ms_por_paso_tras_200": 40.15297410948974,
+ "divergencia": 0.00011045677092624828,
+ "segundos_total": 401.32869141399897
+}

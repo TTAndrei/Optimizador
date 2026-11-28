@@ -1,0 +1,36 @@
+{
+ "args": {
+  "perfil": "NACA_0012_sharp",
+  "ley": "rampa",
+  "a0": 0.0,
+  "a1": 6.0,
+  "A": 2.0,
+  "k": 0.001,
+  "t0": 6.0,
+  "re": 100000.0,
+  "turbulento": true,
+  "dt": 0.0025,
+  "t_final": 60.0,
+  "pasos_max": 24000,
+  "cada": 10,
+  "salida": "validacion/v9_cabeceo/sa_rampa_k0001",
+  "polar": "resultados_polares_curvo/NACA_0012_sharp",
+  "estaticos": [
+   "validacion/v9_cabeceo/sa_estatico_a2",
+   "validacion/v9_cabeceo/sa_estatico_a4",
+   "validacion/v9_cabeceo/sa_estatico_a6"
+  ],
+  "reanudar": false,
+  "cpu": false
+ },
+ "cuerda": 0.9999898825962242,
+ "nu": 1e-05,
+ "re": 99998.98825962242,
+ "pasos_corridos": 24000,
+ "t_final": 60.0,
+ "segundos": 1390.389630623,
+ "ms_por_paso": 57.93290127595833,
+ "ms_por_paso_tras_200": 57.96840541861342,
+ "divergencia": 8.254440217569936e-06,
+ "segundos_total": 1390.389630623
+}

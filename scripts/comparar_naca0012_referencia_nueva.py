@@ -11,7 +11,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
-RESULTS = ROOT / "resultados_polares_curvo" / "NACA_0012_sharp"
+RESULTS = ROOT / "archivo" / "resultados_polares_curvo" / "NACA_0012_sharp"
 REFERENCE_FILE = ROOT / "docs" / "referencia_naca0012_nueva_0_15.dat"
 OUTPUT = RESULTS / "graficas" / "comparacion_referencia_nueva_0_15.png"
 

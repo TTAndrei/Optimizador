@@ -115,26 +115,38 @@ def coeficiente_de_presion(met, p, info, u_inf):
 # ---------------------------------------------------------------------------
 # Fuerzas
 # ---------------------------------------------------------------------------
-def fuerzas(met, u, v, p, info, nu, u_inf=1.0, alfa=0.0, bc=None):
-    """Cl, Cd y Cm del perfil, separados en parte de presion y viscosa.
+def fuerzas(met, u, v, p, info, nu, u_inf=1.0, alfa=0.0, bc=None, bc_v=None):
+    """Cl, Cd y Cm del perfil, separados en parte de presion, viscosa y de chorro.
 
-    `bc` son las mismas fronteras con las que se resolvio el momento; hace falta
-    porque el flujo viscoso de pared se evalua con `flujos_difusivos`, que es
-    literalmente el termino que el esquema le quita al fluido por esa cara.
+    `bc` (de `u`) y `bc_v` son las mismas fronteras con las que se resolvio el
+    momento; hace falta porque el flujo viscoso de pared se evalua con
+    `flujos_difusivos`, que es literalmente el termino que el esquema le quita al
+    fluido por esa cara. Si la pared se mueve o respira (`bc["sur"]` array), el
+    cortante va contra la velocidad de pared y se suma el flujo de cantidad de
+    movimiento que cruza la pared: -sum u_w (u_w . S), con S hacia el fluido.
+    Es la fuerza sobre el cuerpo **con** el aire que tiene dentro (ventilador).
     """
     c = _celdas_perfil(info)
     g = geometria_pared(met, info)
     bc = bc or {}
-    pared = {"oeste": bc.get("oeste"), "este": bc.get("este"),
-             "sur": 0.0, "norte": None}
+    bc_v = bc_v or {}
+    uw, vw = bc.get("sur", 0.0), bc_v.get("sur", 0.0)
+    uw = 0.0 if uw is None else uw
+    vw = 0.0 if vw is None else vw
+    lados = {"oeste": bc.get("oeste"), "este": bc.get("este"), "norte": None}
 
-    fx_v = _host(op.flujos_difusivos(met, u, nu, **pared)[1][0])[c]
-    fy_v = _host(op.flujos_difusivos(met, v, nu, **pared)[1][0])[c]
+    fx_v = _host(op.flujos_difusivos(met, u, nu, sur=uw, **lados)[1][0])[c]
+    fy_v = _host(op.flujos_difusivos(met, v, nu, sur=vw, **lados)[1][0])[c]
     pw = _host(p[0])[c]
     Sx, Sy = g["nx"] * g["ds"], g["ny"] * g["ds"]
+    uwc = np.broadcast_to(_host(uw) if np.ndim(uw) else float(uw), (met.nx,))[c]
+    vwc = np.broadcast_to(_host(vw) if np.ndim(vw) else float(vw), (met.nx,))[c]
+    m_w = uwc * Sx + vwc * Sy
+    fx_j, fy_j = -uwc * m_w, -vwc * m_w
 
     Fp = np.array([-(pw * Sx).sum(), -(pw * Sy).sum()])
     Fv = np.array([fx_v.sum(), fy_v.sum()])
+    Fj = np.array([fx_j.sum(), fy_j.sum()])
 
     a = np.radians(alfa)
     arrastre = np.array([np.cos(a), np.sin(a)])
@@ -144,13 +156,15 @@ def fuerzas(met, u, v, p, info, nu, u_inf=1.0, alfa=0.0, bc=None):
     # Momento respecto al cuarto de cuerda, positivo a encabritar.
     x0 = g["x"].min() + 0.25 * g["cuerda"]
     brazo_x, brazo_y = g["x"] - x0, g["y"]
-    fx = -pw * Sx + fx_v
-    fy = -pw * Sy + fy_v
+    fx = -pw * Sx + fx_v + fx_j
+    fy = -pw * Sy + fy_v + fy_j
     M = float((brazo_x * fy - brazo_y * fx).sum())
 
-    return {"F_presion": Fp, "F_viscosa": Fv,
-            "Cl": float((Fp + Fv) @ sustenta) / q,
-            "Cd": float((Fp + Fv) @ arrastre) / q,
+    return {"F_presion": Fp, "F_viscosa": Fv, "F_chorro": Fj,
+            "Cl": float((Fp + Fv + Fj) @ sustenta) / q,
+            "Cd": float((Fp + Fv + Fj) @ arrastre) / q,
+            "Cl_chorro": float(Fj @ sustenta) / q,
+            "Cd_chorro": float(Fj @ arrastre) / q,
             "Cl_presion": float(Fp @ sustenta) / q,
             "Cd_presion": float(Fp @ arrastre) / q,
             "Cd_viscoso": float(Fv @ arrastre) / q,
@@ -227,7 +241,9 @@ def circulacion(met, u, v, info, bc=None, corte=None, hasta=None, desde=0,
     al agrandarlo).
 
     `sur` es la velocidad en la pared: `(0, 0)` por no deslizamiento, o `None`
-    para gradiente nulo cuando `j=0` no es una pared.
+    para gradiente nulo cuando `j=0` no es una pared. Con pared que gira se deja
+    `(0, 0)`: la suma da el lazo exterior, que es lo que entra en Kutta-Joukowski;
+    con la velocidad de pared restaria la circulacion de la pared (solo el anillo).
 
     Devuelve `Gamma` con el signo aeronautico: positivo el que da sustentacion
     positiva.

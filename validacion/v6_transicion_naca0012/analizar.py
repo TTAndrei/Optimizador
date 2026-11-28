@@ -33,8 +33,8 @@ ESTACIONES = (0.05, 0.1, 0.2, 0.4, 0.6, 0.8, 0.95)   # x/c de los perfiles de BL
 
 # Polares XFOIL de AirfoilTools ya cacheadas en el repo. `Ncrit` fija lo agresiva
 # que es la transicion: 5 es tunel ruidoso, 9 es el valor limpio de libro.
-XFOIL = {5: "Sim_Cartesiano/data/xfoil/xf-n0012-il-100000-n5.csv",
-         9: "Sim_Cartesiano/data/ComparativasReales/NACA0012_100k_Xfoil.csv"}
+XFOIL = {5: "validacion/datos/xfoil_naca0012_re1e5_n5.csv",
+         9: "validacion/datos/xfoil_naca0012_re1e5_n9.csv"}
 RAIZ = os.path.abspath(os.path.join(AQUI, "..", ".."))
 
 
@@ -285,6 +285,48 @@ def malla_dominio(X, Y, g, caso, ruta):
     plt.close(fig)
 
 
+CAJA_LINEAS = (-0.3, 1.5, -0.55, 0.55)
+"""Zona con lineas de corriente: solo cerca del perfil, no en todo el dominio."""
+_lineas = {}
+
+
+def lineas_corriente(a, X, Y, d, i0, i1):
+    """Lineas de corriente cerca del perfil sobre `a`.
+
+    (u, v) de centros de celda -> rejilla uniforme (la pide streamplot) con una
+    triangulacion de Delaunay de los centros de la caja, hecha una vez por malla.
+    Dentro del perfil se anula (Delaunay tambien triangula a traves del cuerpo).
+    """
+    from matplotlib.path import Path
+    from matplotlib.tri import LinearTriInterpolator, Triangulation
+    clave = (id(X), X.shape)
+    if clave not in _lineas:
+        x0, x1, y0, y1 = CAJA_LINEAS
+        xc = .25 * (X[:-1, :-1] + X[1:, :-1] + X[:-1, 1:] + X[1:, 1:])
+        yc = .25 * (Y[:-1, :-1] + Y[1:, :-1] + Y[:-1, 1:] + Y[1:, 1:])
+        sel = (xc > x0 - .1) & (xc < x1 + .1) & (yc > y0 - .1) & (yc < y1 + .1)
+        xs, ys = np.linspace(x0, x1, 360), np.linspace(y0, y1, 160)
+        GX, GY = np.meshgrid(xs, ys)
+        dentro = Path(np.c_[X[0, i0:i1], Y[0, i0:i1]]).contains_points(
+            np.c_[GX.ravel(), GY.ravel()]).reshape(GX.shape)
+        _lineas[clave] = (Triangulation(xc[sel], yc[sel]), sel, xs, ys, GX, GY, dentro)
+    tri, sel, xs, ys, GX, GY, dentro = _lineas[clave]
+    u = LinearTriInterpolator(tri, d["u"][sel])(GX, GY).filled(np.nan)
+    v = LinearTriInterpolator(tri, d["v"][sel])(GX, GY).filled(np.nan)
+    u[dentro] = v[dentro] = np.nan
+    # aguas arriba, repartidas en la vista cercana
+    semillas = np.c_[np.full(28, xs[1]), np.linspace(-0.4, 0.3, 28)]
+    a.streamplot(xs, ys, u, v, start_points=semillas, color="k", linewidth=.6,
+                 arrowstyle="-", broken_streamlines=False, zorder=4)
+    # zona lenta (separacion): ahi no llega ninguna de aguas arriba. Cortadas al
+    # cruzarse entre si, si no las espirales del vortice se apilan en un borron.
+    lenta = np.argwhere((np.hypot(u, v) < 0.3)[::8, ::8]) * 8
+    if len(lenta):
+        lenta = lenta[np.linspace(0, len(lenta) - 1, min(len(lenta), 15)).astype(int)]
+        a.streamplot(xs, ys, u, v, start_points=np.c_[xs[lenta[:, 1]], ys[lenta[:, 0]]],
+                     density=2.5, color="k", linewidth=.45, arrowstyle="-", zorder=4)
+
+
 def campo(X, Y, d, g, caso, ruta, vista, vmax):
     """Un marco del modulo de la velocidad. `vista` = (x0, x1, y0, y1) o None."""
     mod = np.hypot(d["u"], d["v"])
@@ -292,6 +334,8 @@ def campo(X, Y, d, g, caso, ruta, vista, vmax):
     m = a.pcolormesh(X, Y, mod, cmap="turbo", vmin=0.0, vmax=vmax,
                      shading="auto", rasterized=True)
     i0, i1 = g["i0"], g["i1"]
+    if vista and vista[1] - vista[0] < 3.0:     # solo en las vistas cercanas al perfil
+        lineas_corriente(a, X, Y, d, i0, i1)
     a.fill(X[0, i0:i1], Y[0, i0:i1], color="w", ec="k", lw=.7, zorder=5)
     if vista:
         a.set_xlim(vista[0], vista[1]); a.set_ylim(vista[2], vista[3])

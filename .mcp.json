@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "estudio": {
+      "command": ".venv/bin/python",
+      "args": ["-m", "estudio.mcp_servidor"],
+      "env": {"PYTHONPATH": "."}
+    }
+  }
+}

@@ -180,3 +180,17 @@ bloquea la GPU; desde los campos volcados son 0.6 s por marco.
 
 8000 pasos en **1307 s** = **6.12 it/s** de mediana (min 5.61, max 6.45) sobre
 34 853 celdas, float32, RTX 3070 Ti. Ver `figuras/ritmo.png`.
+
+## Con el SA corregido (2026-11-25)
+
+El SA del solver pasó de la fuente logística con límite de CFL a la diagonal de Newton sin límite, para
+que el estacionario no dependa del dt (`validacion/v22_drs/README.md` § dt). Este caso, repetido a t* = 20:
+
+| | Cl | Cd | Cd_p | Cd_v | Cm | ν_t/ν máx |
+|---|---|---|---|---|---|---|
+| antes, dt 2.5e-3 | 0.4984 | 0.01931 | 0.00757 | 0.01174 | −0.00794 | 37.3 |
+| ahora, dt 2.5e-3 (`sa_nuevo_dt/`) | 0.4988 | 0.01925 | 0.00756 | 0.01169 | −0.00789 | 37.9 |
+| ahora, dt 1.25e-3 (`sa_nuevo_dt2/`) | 0.4986 | 0.01928 | 0.00758 | 0.01170 | −0.00788 | 37.9 |
+
+A Re 1e5 el cambio es de 0.1 % en Cl y 0.3 % en Cd, y dt/2 mueve 0.04 % y 0.16 %. Las conclusiones frente
+a XFOIL no cambian. El sesgo viejo pesaba a Re alto (Re 1.5e6: Cd −9 % por mitad de dt).

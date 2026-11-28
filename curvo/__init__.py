@@ -10,6 +10,7 @@ Modulo aparte: `Simulador2D.py` (cartesiano + IBM) no se toca.
     proyeccion   proyeccion de presion, Poisson compacto resuelto con PCG
     turbulencia  Spalart-Allmaras
     solver       Navier-Stokes incompresible por paso fraccionado
+    compresible  Euler / NS / RANS-SA compresible en GPU (AUSM+-up, DPLR): M >= 0.2
     fuerzas      Cl, Cd, Cm y Cp integrados sobre la linea j=0
     convergencia parada por fuerzas: hasta que Cl y Cd fijan el tercer decimal
 

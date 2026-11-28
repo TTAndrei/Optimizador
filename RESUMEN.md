@@ -1,33 +1,232 @@
 # RESUMEN — Optimizador CFD 2D
 
-## ESTRUCTURA DEL REPO (reorganizado 2026-09-15)
+## ESTRUCTURA DEL REPO (limpiado 2026-11-26)
 
-El repo tiene ahora **dos solvers** y está partido en consecuencia. Mapa completo en `README.md`.
+**Resultados limpios: `resultados/RESULTADOS.md`** (tablas por caso + figuras con prefijo vNN).
 
 ```
-profiles/          perfiles .dat, COMPARTIDO por los dos
-docs/              memoria y documentación del proyecto
-curvo/  tests/     solver curvilíneo (malla C adaptada al cuerpo), F0–F4 cerradas
-gui/               interfaz PyQt6 del curvo: caso, preview de malla, runner, visor
-docs/figuras/      figuras de documentación y el script que las genera
-validacion/        campañas de validación del curvo, una carpeta por caso
-                   (v1_naca0012_re1e5_a5, v2_dominio_24x12, v3_ymas1_dn8e5):
-                   cada una con correr.py, analizar.py, caso.json, malla.npz,
-                   historia.npz, resultados.json, reparto.json y su README.md
-Sim_Cartesiano/    el solver congelado y TODO lo suyo: Simulador2D.py, scripts/,
-                   gui/, tests/, configs/, data/, results/, resultados_finales/,
-                   plots/, figuras_memoria/, media/, lanzar_*.sh
+curvo/  tests/     solver curvilíneo (incompresible + compresible) y sus tests
+estudio/           LA APP (GUI PyQt6 + CLI JSON + servidor MCP); ver docs/MODULOS.md
+ga/                optimizador genético
+empaquetado/       construir_deb.sh -> dist/estudio_<v>_all.deb
+scripts/           polar_curvo.py, paralelo.sh, cabeceo, aceleración, ...
+validacion/        una carpeta por caso (vNN_*), cada una con README.md; datos/ = referencias XFOIL
+resultados/        RESULTADOS.md + figuras clave (copias)
+runs/              campañas del GA vigentes (campana_naca0012_a4_agresiva_p18, ...)
+profiles/ cuerpos/ geometrías; docs/ documentación (PROTOCOLO_SIMULACION, COSAS_A_MEJORAR, ...)
+archivo/           lo viejo, sin borrar: Sim_Cartesiano/ (solver cartesiano congelado),
+                   resultados_polares_curvo/, runs viejos, logs de tandas y validacion_sa_viejo/
+                   (corridas de antes del arreglo del SA), gui_vieja/ (GUI anterior + sus tests)
 ```
 
-- El cartesiano **se ejecuta desde `Sim_Cartesiano/`** (`cd Sim_Cartesiano && ../.venv/bin/python ...`):
-  sus scripts escriben con rutas relativas a esa carpeta. Sus tests también pasan
-  desde la raíz con `pytest Sim_Cartesiano/tests/`.
-- `Sim_Cartesiano/profiles` es un enlace simbólico a `../profiles`, para que las
-  rutas `ROOT/profiles/...` de su código sigan resolviendo **sin tocar ni una línea**.
-- Los `lanzar_*.sh` son lo único suyo que cambió: `.venv/bin/python` → `../.venv/bin/python`.
-- El curvo se ejecuta **desde la raíz y con `PYTHONPATH=.`**:
-  `PYTHONPATH=. .venv/bin/python validacion/v1_naca0012_re1e5_a5/correr.py <carpeta_destino>`.
-  Sin el `PYTHONPATH` el lanzamiento en segundo plano falla por no encontrar `curvo`.
+- El curvo se ejecuta **desde la raíz y con `PYTHONPATH=.`**.
+- El cartesiano, si hace falta, desde `archivo/Sim_Cartesiano/` (rutas relativas a esa carpeta).
+
+## Rendimiento 2D ×2–3.5 por caso, ×4.4 de throughput (2026-11-28, rama `Geometria_Ajustada`, `validacion/v38_rendimiento_2d/`)
+
+Banco `scripts/banco_2d.py` (7 casos de la app, puerta Cl/Cd/Cm 0.05 %). it/s base → ahora (3070 Ti):
+inc SA 17.2→51.1, Re_Gamma 11.7→40.1, cabeceo 11.5→40.4, suelo 19.3→52.5, multielemento 10.2→23.8,
+compresible SA 132→285, compresible dual 13.1→27.8. Bit a bit salvo suelo/chimera (orden LU, ≤0.0013 %).
+- Incompresible: `Sistema`/jerarquía multigrid persistentes (coeficientes in situ) + **CUDA Graph del paso**
+  (`Solver.paso`, `CURVO_GRAFO=0` lo apaga; arranque y recalibración en eager). Poisson directo y chimera:
+  grafo predictor + LU CPU + grafo corrector. Cabeceo: α(t) en escalares de GPU. SuperLU `MMD_AT_PLUS_A`.
+- Compresible: layout (k, línea) + float4 en `sustituir` (coalescencia), `factorizar` partido, doble búfer.
+- Throughput MPS: 10+10 = 355 pasos/s (antes 4+4 = 80); defectos de `paralelo.sh`/GA a 10 por GPU, cola app 8.
+  16 en la 3070 Ti = OOM.
+- App (mismo día): GPU automática = 3070 Ti (`cola.PRINCIPAL`, también primera en lotes); selector "Guardar"
+  todo / solo resultados / prueba (se borra al abrir la app, `runs.limpiar_pruebas`); Fuerzas con L/D y
+  `div_max` (residuo de continuidad, `Solver.continuidad`, log); pestaña Cp(x/c) intradós/extradós en vivo
+  (`pared.npz`, mallas C y compresible). Varias simulaciones a la vez: una pestaña por run (`PanelRun`
+  en `estudio/gui/paginas/analisis.py`). Páginas Mallado/Mallado 3D archivadas (`archivo/estudio_modulos/`):
+  la malla va dentro de cada estudio (exactitud en `K.BLOQUES_MALLA`, previa 3D en `incompresible3d`);
+  la vista previa conserva el zoom. `Solver._huella` regraba el CUDA Graph si se cambian atributos.
+- Pendiente: SER/residuo sin sync + grafo en compresible, `sa_lineas` layout, `_objetivos` chimera en GPU,
+  fusión elementwise (Fase 3).
+
+## Solver 3D por piezas: quimera estructurada (2026-11-28, rama `Geometria_Ajustada`, `curvo3d/`)
+
+URANS incompresible 3D para un ala, un ala volante o un dron. Detalle, lecciones y pendientes en
+**`docs/SOLVER3D.md`**.
+
+- **Estructura.**
+  - Cada pieza lleva su bloque pegado al cuerpo con y⁺ < 1: ala o cola C-H, fuselaje de revolución.
+  - Fondo cartesiano.
+  - Semimodelo con simetría en z = 0.
+  - Hélice como disco actuador.
+  - SA totalmente turbulento o con Re_Gamma (γ-Reθ), mismo paso que el 2D.
+  - Cajas de refino anidadas (`refino` 0/1/2 automático: punta del ala, estela de cuerpos de
+    revolución); entre bloques sin pared dona el más fino.
+  - Varias GPUs por caso (`gpus`), pero no aceleran: `auto` usa una si cabe.
+- **App.** Módulo `incompresible3d` (esfera y ala sola) con visor 3D pyvista (`estudio/gui/visor3d.py`):
+  sólido con su malla, dominio ocultable, malla de bloques, 3 planos de corte, isosuperficie,
+  líneas de corriente, en vivo y al final. Render sin pantalla: `python -m curvo3d.vista <carpeta>`.
+- **Uso.** `python -m curvo3d.correr <ala_sola|ala_volante|dron|cfg.json> <carpeta> --t 12`, que
+  escribe historia, resultados, `.vts` para ParaView y una figura.
+- **Base.** `curvo/multigrid.py` resuelve en lote (blockIdx.y = plano); el 2D sale bit a bit igual.
+  Benchmark de la fase 0 en v29.
+- **Validación.**
+  - v30, extruido periódico frente a 2D: ΔCl 0.04 %, ΔCd 0.05 %.
+  - v31, esfera Re 100: Cd 1.092 frente a 1.087 (+0.5 %).
+  - v32, ala AR 6 a Re 1e6 y α 5°: CL 0.368 (1.35M de celdas) y 0.357 (2.5M), entre un 3 y un 7 % por
+    debajo de la línea sustentadora. La raíz cuadra; la punta no está convergida en malla.
+  - v33, dron (fuselaje, ala, cola en V y disco) a Re 2e5 y α 4°: CL 0.264 y CD 0.0253, estable y
+    convergido, 1.6 s/paso con 2.1M de celdas.
+  - v34, ala con caja en la punta: CL 0.367 → 0.354 (h/2) → 0.352 (h/4), malla convergida al
+    0.65 %. Queda un −8.5 % frente a la línea sustentadora que no es de malla (abierto).
+  - v35, esfera con caja de estela: Cd −0.1 %.
+  - v36, ala con Re_Gamma: CDv −47 %, transición en el extradós a x/c ≈ 0.3.
+  - v37, dos GPUs: mismo resultado, sin aceleración (paso limitado por Python).
+- **Tests.** `tests/test_curvo3d.py` (caja anidada, Re_Gamma extruido frente a 2D, 1 vs 2 GPUs).
+- **Límites.** El torbellino de punta se difunde (SA sin corrección de rotación). Los planos de
+  lámina de la punta revientan.
+
+## Estudio: la app del simulador (2026-11-27, rama `Geometria_Ajustada`)
+
+`PYTHONPATH=. .venv/bin/python -m estudio` (GUI) · `... -m estudio --help` (CLI JSON) ·
+`... -m estudio.mcp_servidor` (MCP stdio, registrado en `.mcp.json`). Sustituye a `gui/` (archivada).
+
+- **Un fichero por análisis** en `estudio/modulos/` con esquema declarativo (`Param`/`Bloque`): de él salen
+  formulario, ayudas, sugeridos del protocolo, validación, CLI y herramientas MCP. Contrato en `docs/MODULOS.md`.
+- Módulos: mallado (C/O/suelo, con «para qué estudio» y botón «Usar en el estudio») · incompresible (SA,
+  Re_Gamma, axisim) · incompresible móvil (seno, rampa, giro, soplado, ventilador) · multielemento (quimera:
+  lista editable de N elementos —perfil, posición, calado, malla y movimiento fijo/por puntos/seno (`cabeceo.tabla`)—; parámetro tipo `tabla` en el esquema; ejemplos v22 DRS y NLR 7301 v24; quimera N a N: las mallas de elementos pueden solaparse entre sí, manda la pared más cerca, ver v28 30P30N) · compresible (Euler/NS/SA) · compresible móvil (cabeceo dual tipo CT5,
+  aceleración cuasi/transitoria) · optimización GA (envuelve `ga.optimizador` sin tocarlo).
+- Runs en `runs/estudio/<id>/` (o `$ESTUDIO_RUNS`): caso.json, estado.json, eventos.jsonl, vivo.npz,
+  resultados.json; trabajador en proceso aparte (cerrar la GUI no mata nada). Listas en parámetros
+  barribles = lote en 2 GPUs con MPS (4/GPU f32, 6 f64, 3 sin MPS).
+- Tema con los tokens de App_Finanzas (oscuro/claro/sistema, 4 acentos). Visor pyqtgraph en vivo.
+- Probado en GPU: incompresible, seno, giro (Magnus), soplado, lote α, DRS, Euler M 0.8, CT5 dual,
+  aceleración cuasi y transitoria, GA 1 gen. `tests/test_estudio.py` 13 tests (contrato de cada módulo,
+  sugerencias = tabla del protocolo, MCP, run numpy extremo a extremo).
+- `.deb` (`empaquetado/construir_deb.sh`): /opt/estudio + Python/Qt/pyqtgraph de apt; cupy por pip o
+  `ESTUDIO_PY=<venv>/bin/python`. Sin cupy solo backend numpy (el compresible exige GPU).
+- MCP sin dependencias (JSON-RPC por líneas, 4 métodos), no el paquete `mcp`.
+- **Pausar / reanudar** cualquier run (botones en Análisis, Resultados e Inicio; CLI/MCP `pausar`,
+  `reanudar`): `reanudar.npz` con el estado de los solvers + historia, cada `guardar_min` (10 min,
+  avanzado), al pausar y con SIGTERM (apagado del PC). Proceso muerto con punto = `interrumpido`
+  (reanudable). Bit a bit igual que seguido, medido en GPU con pausa real: incompresible, multielemento
+  con flap móvil, compresible, cabeceo dual, aceleración cuasi y transitoria; kill -9 en CPU.
+- Guía de usuario `docs/ESTUDIOS.md` (ficheros de entrada/salida, malla según estudio, cada estudio); la app
+  la muestra en la página Guía y en el panel Ayuda. Etiquetas de dominio sin ambigüedad («Tamaño del dominio
+  (arriba, abajo y delante)», «Fin del dominio por detrás (x)»...).
+
+## Re-validación con el SA corregido, NLR 7301, URANS-SA y limpieza (2026-11-26, rama `Geometria_Ajustada`)
+
+- `Solver(dt_rc=2.5e-3)`: Rhie-Chow con dt fijo; DRS dt/2 de 0.37 % a 0.12 % en Cl.
+- `Solver(dt_local=f)`: implementado y con test de punto fijo, pero **diverge con f ≥ 4** → apagado (v27).
+- Compresible: SA en tiempo dual (URANS). CT5 con SA: Cl mín de +11 % a +0.8 %; Cl máx de −1.8 % a −11 % (v23).
+- v25 NACA 0012 Re 6e6: Cl < 1 % frente a Ladson, −3 % frente a CFL3D; Cd α 0 +0.5 %, α 10-15 +20 % (abierto).
+- v24 NLR 7301 + flap: Cp de ala y flap frente al AR-303, mediana |ΔCp| ≤ 0.065; Cl 2.378 / 3.129.
+- v26 GA re-evaluado: Spearman 0.997, mismo ganador → no se repite la campaña. v6: polares Re 1e5 cambian < 0.5 %.
+- Test float32 arreglado (era un umbral imposible desde que se añadió).
+- Limpieza: 16 GB a `archivo/`; borrados solo AnalisisGanador.zip (copia verificada) y RESUMEN.md.tmp (vacío).
+
+## Solver compresible: Euler / NS / RANS-SA en GPU (2026-11-22, rama `Geometria_Ajustada`)
+
+- `curvo/compresible.py:SolverCompresible`: densidad variable, AUSM⁺-up + MUSCL en marco de cara,
+  implícito DPLR (bloques 4×4 por líneas η, corte unido, rojo-negro, 8 barridos), SA-noft2
+  desacoplado, tiempo dual BDF2 (laminar). Mismas mallas y `Metrica`. Todo en kernels CUDA fundidos;
+  f32/f64 según la arista mínima. Válido para M ≥ 0.2 (debajo: incompresible).
+- Validado (`validacion/v18_euler`, `v19_ns_laminar`, `v20_sa_compresible`): rampa M2.5 0.02 %,
+  diamante M2 Cd +1.5 %, NACA 0012 M0.85 = Pulliam, placa laminar M2 Cf +1.2 %, cilindro Re100
+  St −1.2 %, placa SA TMR +0.7 %, placa SA M2 vs van Driest II −2.9 %, RAE 2822 caso 6 Cl −3 %
+  Cd +0.4 % choque −0.02c, puente con el incompresible Cl +1.4 % Cd 0.0 %.
+- Doc: `docs/COMPRESIBLE.md`; protocolo §6; pendientes en `docs/COSAS_A_MEJORAR.md` § Compresible
+  (URANS-SA desde 2026-11-26; sin precondicionado). Cilindro completo M3 resuelto con arranque frenado junto a la pared. Tests: `tests/test_compresible.py`.
+
+## Aceleración M 0.5 → 2: cuasi-estacionario y transitorio (2026-11-24, rama `Geometria_Ajustada`)
+
+- `curvo/aceleracion.py` + `scripts/acelerar.py` (cuasi/trans) + `scripts/video_aceleracion.py`.
+  El compresible gana `referencia="a"` (|U∞| = M), `fijar_corriente(M, alfa, dmdt)` con fuerza
+  ficticia del sistema acelerado, y arranque BDF1 del tiempo dual.
+- NACA 0012 α 1.25°, Euler, 320k celdas, lejano 100c: 601 puntos cuasi-estacionarios (M 0.8 en
+  banda AGARD; pico de Cl 0.45 a M 0.84; Cd máx 0.119 a M 0.90) y transitorios T = 50/200/800
+  (pico transónico retrasado y aplanado; dt convergido). Vídeos `.mp4` en `validacion/v21_aceleracion/`.
+- Pendientes arreglados: transónico re-corrido (20000 it, media si no para; costuras ≤ 0.19 %),
+  Cd transitorio a M bajo = masa añadida compresible (paneles, α = 0 igual), cilindro v18 dual
+  re-corrido (Cd 1.3241), CUDA Graphs descartado (ya solapa CPU-GPU), `analizar.py [rombo]`.
+- Queda: rombo M 0.62-0.85 inestable en tiempo dual (histéresis) y M 1.05-1.15 sin asentar con
+  t = 20; ver `docs/COSAS_A_MEJORAR.md` § Compresible.
+
+## Quimera N a N y 30P30N (2026-11-27, rama `Geometria_Ajustada`, `validacion/v28_30p30n/`)
+
+- `curvo/chimera.py`: los componentes también se tapan entre sí, por la pared más cercana (`dueno_c`); el
+  cuerpo de otro componente es agujero; la franja y el borde exterior tienen partes por donante. Sin solape,
+  igual bit a bit que antes (DRS fijo, NLR y DRS móvil, en CPU).
+- 30P30N (APC-IV, Re 1.71e6, SA): mallas válidas solo con retoques (cove del ala sellado, bordes de salida
+  cerrados, cúspide del slat redondeada). Cl 2.643 a α 5.5 (GCI 0.7 %) frente a 2.877 del RANS de
+  referencia: −8 % (−5 % a α 14). El flap cuadra; el ala y el slat tienen menos succión, con un escalón de
+  Cp en el ala donde acaba la malla del slat. Sin resolver; el Cl del slat no es citable (±4 %).
+
+## Quimera móvil (DRS), cabeceo compresible y estacionario independiente del dt (2026-11-25, rama `Geometria_Ajustada`)
+
+- **Quimera con mallas que se mueven**: un componente gira como sólido rígido, en sus propios ejes con
+  `cabeceo` y `pivote`. Se re-corta cada `umbral` grados con las Delaunay cacheadas y se rehace la LU
+  global. Ver `docs/CHIMERA.md` § Mallas que se mueven.
+  - Arreglo del SA: la forma advectiva resta la divergencia real de los flujos, no `q`. Con `q` el
+    multigrid del SA daba NaN global en el hueco.
+- **DRS** (`validacion/v22_drs/`, README, `drs.mp4`): alerón invertido 6412 + flap 4412 de 0.45c a
+  Re 1.5e6, SA, nivel 1.
+  - Con el SA corregido: cerrado Cl −3.82, Cd 0.077; abierto 25° Cl −1.79, Cd 0.027.
+  - Al abrir, la carga baja un 53 % y la resistencia un 65 %.
+  - El resultado no depende del camino: cerrado final frente a estático, 0.02 %.
+  - Malla (SA corregido): Cl en banda de ~1 % entre niveles 0.67-2.25. Re-corte a 0.05° suficiente; mesetas de 20 t* (`--meseta`).
+- **Cabeceo compresible** (`validacion/v23_cabeceo_compresible/`, `ct5_cabeceo.mp4`): ejes que giran
+  en tiempo dual. Un salto de Ω se aplica re-expresando Q.
+  - AGARD CT5 con Euler: Cl máx 0.363 frente a 0.370 de Landon; Cl mín −0.356 frente a −0.319.
+  - Independiente de malla, dt e internas (< 0.4 %). Hacen falta 4 ciclos.
+- **El estacionario del curvo dependía del dt** (orden ~1: Cl 2 % y Cd 9 % por mitad de dt; DRS cerrado
+  6 %). Causa: el SA (fuente logística integrada en dt y `cfl_limitada` en ν̃). Arreglo en `avanzar_sa`:
+  diagonal de Newton por puntos `K = max(b ν̃, −∂s/∂ν̃)`, sin límite de CFL.
+  - Ahora: ΔCl 0.01 % y ΔCd ≤ 0.5 % por mitad de dt (principal solo); DRS cerrado 0.37 % (Rhie-Chow).
+  - Re 1e5 y 1e7 estables. Los resultados anteriores al arreglo llevan el sesgo (`docs/COSAS_A_MEJORAR.md`).
+
+## Paredes activas, axisimétrico y multicuerpo chimera (2026-11-22, rama `Geometria_Ajustada`)
+
+- **Paredes activas** (`curvo/pared_activa.py`): giro, soplado/succión, ventilador, fuga lateral 2.5D.
+  - La fuga va implícita en la LU con una ley a trozos (orificio + tramo lineal, dp_min 0.005: ~1 %).
+  - F1 con fuga: Cl 0.32 → 0.24 de 20 a 200 mm (sellado: 0.68 → 0.12).
+  - Fiat con ventilador: sellado Cl −0.10 → −1.13; con fuga solo +0.45 → +0.19 (y⁺ 1.7 con ventilador: repetir).
+  - Difusor θ15 con fuga: sin carga. Todo en `docs/SUELO_MOVIL.md`.
+- **Axisimétrico** (`Solver(axisim=True)`, `docs/AXISIMETRICO.md`): pesos r en `Metrica` + aro en el gradiente
+  y en la viscosidad de v. Esfera Re 20/50/100/150: Cd al ±1 % de Johnson-Patel. `PoissonDirecto` ya va en O.
+- **Chimera** (`curvo/chimera.py`, `docs/CHIMERA.md`): fondo + componentes O/C.
+  - Penalización de Brinkman en la franja y el agujero; LU global de Poisson.
+  - El agujero se corta por distancia a pared, con el suelo como pared del fondo.
+  - V1, dos cilindros: simétricos al 0.4 %. Tándem Re 100: L/D 2 da Cd de B −0.08; L/D 5 da 0.73 y St 0.15.
+  - **Alerón F1:** el valor absoluto cuadra con el aislado corregido por el morro, pero no sale el efecto
+    suelo (Cl plano). Sospecha: el fondo es grueso alrededor del alerón. Pendiente.
+- `Solver.paso` = `_predictor` → proyección → `_corrector`. Tests: 235 pasan; solo falla `test_float32` (ya fallaba).
+
+## Coches: malla O y suelo móvil (2026-11-20/21, rama `Geometria_Ajustada`)
+
+- Malla O para cuerpos romos (`docs/MALLA_COCHE.md`); Fiat 500 sin suelo: Cd 0.322, inestacionario.
+- **Suelo móvil**, en `docs/SUELO_MOVIL.md`: una sola malla C (`curvo/malla_suelo.py`) con el suelo
+  en el borde exterior. La presión se resuelve exacta con LU dispersa (`proyeccion.PoissonDirecto`,
+  en f64); la corrección diferida diverge con celdas de aspecto 1e5. El multigrid para por
+  estancamiento. UL de dos bloques descartado: Cd del cilindro +20 %.
+- Fiat con suelo: Cl −0.08, Cd 0.173, estacionario. Alerón invertido 4412: carga máxima en
+  h/c ≈ 0.15–0.2. La sección F1 en 2D se ahoga bajo el fondo y no es representativa.
+- Diente de sierra par-impar de la p de pared: arreglado con Rhie-Chow sobre la p total (`proyeccion.rhie_chow`, activo con suelo), d2 0.32 → 0.005. En C/O libres sigue apagado.
+- Scripts y resultados en `validacion/v12_suelo/`; tests en `tests/test_malla_suelo.py`.
+
+## Cabeceo prescrito en el curvo (2026-10-30, rama `bench/solo`)
+
+`Solver(..., cabeceo=ley, pivote=None)` gira el perfil entero con α(t)
+(`curvo/cabeceo.py`: `rampa` coseno y `seno`) alrededor de c/4. Se resuelve en
+**ejes del perfil con la malla quieta**: fuente `−2Ω×w − Ω̇×r − Ω×(Ω×r)` y
+frontera lejana `U∞(cos α, sin α) − Ω×r` en el punto medio de cara (GCL exacta).
+Pared, proyección, SA, γ-Reθ y fuerzas no cambian. Detalle y números en
+`BENCH_INFORME.md` y `validacion/v9_cabeceo/`; script `scripts/cabeceo_curvo.py`.
+
+- Regresión con α̇=0: **bit a bit** contra HEAD. Coste del cabeceo: 0.3 % del paso.
+- Invariancia girar perfil vs girar corriente: 9e-6 en Cl. No es redondeo: el
+  **limitador Van Leer por componentes cartesianas no es invariante bajo giro**
+  (0.26 % en malla gruesa).
+- k=0.1 (4°±2°, Re 1e5 SA): amplitud 5.04/rad vs Theodorsen 5.33, fase −5.1° vs −2.6°.
+- **`resultados_polares_curvo/` es laminar (Re 6.8e4) y a t*=2**, en transitorio;
+  después el laminar oscila con σ(Cl) 0.07–0.10. No vale como polar estática.
+- La suite tiene ahora **226 tests** (225 pasan; falla el conocido de float32).
 
 ## SOLVER CURVILÍNEO `curvo/` — F0–F5 cerradas, optimización cerrada ×1.99 (2026-09-18)
 

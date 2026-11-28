@@ -15,12 +15,17 @@ geometrias a las que tiende el optimizador.
 Condiciones de frontera. Los cuatro lados del rectangulo computacional se pasan
 como valores de Dirichlet **en el centro de la cara**; `None` significa gradiente
 nulo. En la malla C: `sur` = pared (j=0), `norte` = campo lejano, `oeste` y
-`este` = plano de salida.
+`este` = plano de salida. En la malla O `oeste = este = PERIODICO` (costura) y
+`norte` puede ser un array por cara con NaN donde es gradiente nulo (salida).
 """
 
 from __future__ import annotations
 
 from .metrica import xp_de
+
+
+def _per(v):
+    return isinstance(v, str)
 
 __all__ = [
     "dif_xi_caras",
@@ -50,6 +55,9 @@ def dif_xi_caras(phi, oeste=None, este=None):
     ny, nx = phi.shape[-2:]
     d = xp.zeros(phi.shape[:-2] + (ny, nx + 1), dtype=phi.dtype)
     d[..., 1:-1] = phi[..., 1:] - phi[..., :-1]
+    if _per(oeste):
+        d[..., 0] = d[..., -1] = phi[..., 0] - phi[..., -1]
+        return d
     if oeste is not None:
         d[..., 0] = 2.0 * (phi[..., 0] - oeste)
     if este is not None:
@@ -67,10 +75,12 @@ def dif_eta_caras(phi, sur=None, norte=None):
         d[..., 0, :] = 2.0 * (phi[..., 0, :] - sur)
     if norte is not None:
         d[..., -1, :] = 2.0 * (norte - phi[..., -1, :])
+        if hasattr(norte, "shape"):              # NaN = gradiente nulo en esa cara
+            d[..., -1, :] = xp.where(xp.isnan(d[..., -1, :]), 0.0, d[..., -1, :])
     return d
 
 
-def a_caras_xi(g_eta):
+def a_caras_xi(g_eta, periodico=False):
     """Lleva una magnitud de caras eta (ny+1,nx) a caras xi (ny,nx+1).
 
     Media de las cuatro caras eta que rodean a la cara xi, replicando en el
@@ -78,7 +88,10 @@ def a_caras_xi(g_eta):
     coeficiente y derivada se evaluan en el mismo sitio.
     """
     xp = xp_de(g_eta)
-    p = xp.concatenate([g_eta[..., :1], g_eta, g_eta[..., -1:]], axis=-1)
+    if periodico:
+        p = xp.concatenate([g_eta[..., -1:], g_eta, g_eta[..., :1]], axis=-1)
+    else:
+        p = xp.concatenate([g_eta[..., :1], g_eta, g_eta[..., -1:]], axis=-1)
     return 0.25 * (p[..., :-1, :-1] + p[..., :-1, 1:]
                    + p[..., 1:, :-1] + p[..., 1:, 1:])
 
@@ -124,18 +137,26 @@ def gradiente(met, phi, oeste=None, este=None, sur=None, norte=None,
 
     f_xi = xp.zeros((ny, nx + 1), dtype=phi.dtype)
     f_xi[:, 1:-1] = 0.5 * (phi[:, :-1] + phi[:, 1:])
-    f_xi[:, 0] = phi[:, 0] if oeste is None else oeste
-    f_xi[:, -1] = phi[:, -1] if este is None else este
+    if _per(oeste):
+        f_xi[:, 0] = f_xi[:, -1] = 0.5 * (phi[:, 0] + phi[:, -1])
+    else:
+        f_xi[:, 0] = phi[:, 0] if oeste is None else oeste
+        f_xi[:, -1] = phi[:, -1] if este is None else este
 
     f_eta = xp.zeros((ny + 1, nx), dtype=phi.dtype)
     f_eta[1:-1, :] = 0.5 * (phi[:-1, :] + phi[1:, :])
     f_eta[0, :] = phi[0, :] if sur is None else sur
     f_eta[-1, :] = phi[-1, :] if norte is None else norte
+    if hasattr(norte, "shape"):
+        f_eta[-1] = xp.where(xp.isnan(f_eta[-1]), phi[-1], f_eta[-1])
     if corte is not None:
         f_eta[0] = xp.where(corte, 0.5 * (phi[0] + phi[0, ::-1]), f_eta[0])
 
     gx = divergencia(f_xi * met.Sx_xi, f_eta * met.Sx_eta) / met.J
     gy = divergencia(f_xi * met.Sy_xi, f_eta * met.Sy_eta) / met.J
+    if getattr(met, "axisim", False):
+        # con caras por radian Green-Gauss da d(r phi)/dr / r = dphi/dr + phi/r: se quita el aro
+        gy = gy - met.signo_y * phi * met.J2 / met.J
     return gx, gy
 
 
@@ -147,7 +168,10 @@ def _nu_en_caras(met, nu):
     if not hasattr(nu, "shape") or nu.shape != met.J.shape:
         return nu, nu
     xp = met.xp
-    p_i = xp.concatenate([nu[:, :1], nu, nu[:, -1:]], axis=1)
+    if getattr(met, "periodico", False):
+        p_i = xp.concatenate([nu[:, -1:], nu, nu[:, :1]], axis=1)
+    else:
+        p_i = xp.concatenate([nu[:, :1], nu, nu[:, -1:]], axis=1)
     p_j = xp.concatenate([nu[:1, :], nu, nu[-1:, :]], axis=0)
     return 0.5 * (p_i[:, :-1] + p_i[:, 1:]), 0.5 * (p_j[:-1, :] + p_j[1:, :])
 
@@ -163,7 +187,7 @@ def flujos_difusivos(met, phi, nu=1.0, oeste=None, este=None, sur=None, norte=No
     d_xi = dif_xi_caras(phi, oeste, este)
     d_eta = dif_eta_caras(phi, sur, norte)
     nu_xi, nu_eta = _nu_en_caras(met, nu)
-    F_xi = nu_xi * (met.a_xi * d_xi + met.b_xi * a_caras_xi(d_eta))
+    F_xi = nu_xi * (met.a_xi * d_xi + met.b_xi * a_caras_xi(d_eta, getattr(met, "periodico", False)))
     F_eta = nu_eta * (met.a_eta * d_eta + met.b_eta * a_caras_eta(d_xi))
     return F_xi, F_eta
 

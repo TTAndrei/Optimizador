@@ -179,3 +179,14 @@ def test_correr_para_por_fuerzas():
     assert p.resumen()["convergida"]
     assert len(h) < 200 // 2
     assert np.isfinite(s.coeficientes()).all()
+
+
+def test_nan_para_sin_dar_convergida():
+    """Un NaN en las fuerzas para la corrida ya (antes seguia hasta t_final) y no cuenta como convergida."""
+    p = cvg.ParadaFuerzas()
+    for k in range(10):
+        assert not p.anotar(0.1 * k, 0.5, 0.02)["ok"]
+    e = p.anotar(1.0, float("nan"), 0.02)
+    assert e["ok"] and e["divergida"]
+    r = p.resumen()
+    assert not r["convergida"] and r["divergida"]

@@ -1,9 +1,0 @@
-NACA0012 Re=100k
-Cl simulado: Cl_final
-Cl_cp: cl_cp_at_convergence
-Cd simulado: Cd_final
-============================================================
-Cd  MAE=0.03635 RMSE=0.03885 R2=-14.8423 rel=166.0% max=0.06414
-Cl  MAE=0.18727 RMSE=0.19832 R2=0.5113 rel=38.1% max=0.23586
-Cl_cp MAE=0.16557 RMSE=0.20118 R2=0.4972 rel=25.4% max=0.33168
-Ef  MAE=20.31980 RMSE=21.90486 R2=-3.5533 rel=77.0% max=29.11320

@@ -162,7 +162,7 @@ def test_bucle_para_reanuda_y_se_estanca(tmp_path, monkeypatch):
 
     monkeypatch.setattr(O, "simular", falso)
     cfg = dict(base="profiles/AG24", salida=str(tmp_path), poblacion=4, elites=1,
-               generaciones=20, paciencia=2)
+               generaciones=20, paciencia=2, gpus=[0], por_gpu=1)   # serie: el falso no cruza procesos
     r = O.main(cfg)
     assert r["parado"] and len(llamadas) == 3
     r = O.main(cfg)                     # el STOP que quedo no para la reanudacion
@@ -170,6 +170,19 @@ def test_bucle_para_reanuda_y_se_estanca(tmp_path, monkeypatch):
     assert len(r["historial"]) == 3 and len(llamadas) == 4 + 3 + 3
     assert len(open(tmp_path / "evaluaciones.jsonl").readlines()) == len(llamadas)
     assert os.path.exists(tmp_path / "mejor.dat")
+
+
+def test_paralelo_reparte_entre_gpus(tmp_path):
+    """Mas tareas (3 ind x 2 alfas) que huecos (2): todas acaban, en las dos GPUs, una fila por ind."""
+    pytest.importorskip("cupy")
+    cfg = dict(base="profiles/AG24", salida=str(tmp_path), poblacion=3, elites=1,
+               generaciones=1, alfas=[2.0, 4.0], t_final=0.1, gpus=[0, 1], por_gpu=1)
+    r = O.main(cfg)
+    filas = [json.loads(l) for l in open(tmp_path / "evaluaciones.jsonl")]
+    assert len(filas) == 3 and all(f["fitness"] is not None for f in filas)
+    gpus = {res["gpu"] for f in filas for res in f["resultados"].values()}
+    assert gpus == {0, 1}
+    assert r["mejor"].fitness == max(f["fitness"] for f in filas)
 
 
 def test_c_min_rechaza_camber_negativo():

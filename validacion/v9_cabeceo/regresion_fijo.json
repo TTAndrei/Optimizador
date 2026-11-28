@@ -1,0 +1,8 @@
+{
+ "variante": "fijo",
+ "curvo": "/home/ttandrei/Proyectos/Optimizador/bench-solo/curvo/__init__.py",
+ "pasos": 400,
+ "Cl": 0.35087459566172946,
+ "Cd": 0.02735352057496356,
+ "Cm": -0.004813716306505429
+}

@@ -1,0 +1,47 @@
+{
+ "args": {
+  "perfil": "NACA_0012_sharp",
+  "ley": "seno",
+  "a0": 4.0,
+  "a1": 6.0,
+  "A": 2.0,
+  "k": 0.1,
+  "t0": 8.0,
+  "re": 100000.0,
+  "turbulento": true,
+  "dt": 0.0025,
+  "t_final": 103.0,
+  "pasos_max": 20000,
+  "cada": 10,
+  "salida": "validacion/v9_cabeceo/seno_k01",
+  "polar": null,
+  "estaticos": [],
+  "reanudar": true,
+  "cpu": false
+ },
+ "cuerda": 0.9999898825962242,
+ "nu": 1e-05,
+ "re": 99998.98825962242,
+ "pasos_corridos": 20000,
+ "t_final": 97.5,
+ "segundos": 1146.1284877599992,
+ "ms_por_paso": 57.30642438799996,
+ "ms_por_paso_tras_200": 57.311665042424174,
+ "divergencia": 1.1042132427974138e-05,
+ "segundos_total": 2188.379919842,
+ "theodorsen": {
+  "ciclo_ajustado": 2,
+  "Cl_medio": 0.40012388696293305,
+  "cfd_amplitud_por_rad": 5.038120812573229,
+  "cfd_fase_grados": -5.05006037016887,
+  "teo_amplitud_por_rad": 5.325358654909775,
+  "teo_fase_grados": -2.644805134588661,
+  "C_k": [
+   0.8319241049652761,
+   -0.172302228734195
+  ],
+  "area_lazo": 0.001706750575755213,
+  "Cl_min": 0.22372207289334728,
+  "Cl_max": 0.5754387731958791
+ }
+}

@@ -2,7 +2,7 @@
 
 pytest mete en `sys.path` el directorio del test, no la raiz del repo, y el
 paquete vive un nivel mas arriba. Los tests del solver cartesiano tienen su
-propio conftest en `Sim_Cartesiano/tests/`.
+propio conftest en `archivo/Sim_Cartesiano/tests/`.
 """
 import os
 import sys

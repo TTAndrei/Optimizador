@@ -239,6 +239,26 @@ valores de esos cinco puntos llevan esa incertidumbre encima.
 dice nada). Ya está corregido a `max(ν_t/ν)` en la normal, pero rehacerlo cuesta
 otra hora de GPU y no cambia ninguna fuerza.
 
+## Re-hecha con el SA corregido (2026-11-26)
+
+`polares/none_sa_nuevo/` y `polares/gamma_retheta_sa_nuevo/`: misma malla y ángulos, t* hasta 60,
+parada por fuerzas. **Convergen los 12 puntos** (antes 5 no), y⁺ ≤ 0.6. Las de arriba son del SA viejo
+(estacionario dependiente del dt) y se archivan.
+
+| α | Cl SA viejo → nuevo | Cd SA viejo → nuevo | Cl γ-Reθ viejo → nuevo | Cd γ-Reθ viejo → nuevo |
+|---|---|---|---|---|
+| 0 | 0.0000 → 0.0000 | 0.01659 → 0.01654 | 0.0000 → 0.0001 | 0.01620 → 0.01621 |
+| 2 | 0.2014 → 0.2014 | 0.01702 → 0.01697 | 0.3730 → 0.3733 | 0.01515 → 0.01517 |
+| 4 | 0.4010 → 0.4012 | 0.01830 → 0.01824 | 0.5093 → 0.5096 | 0.01645 → 0.01645 |
+| 6 | 0.5937 → 0.5945 | 0.02062 → 0.02052 | 0.6322 → 0.6260 | 0.02058 → 0.02022 |
+| 8 | 0.7747 → 0.7757 | 0.02431 → 0.02418 | 0.7557 → 0.7551 | 0.02826 → 0.02824 |
+| 10 | 0.9343 → 0.9354 | 0.03020 → 0.03007 | 0.8146 → 0.8092 | 0.04540 → 0.04725 |
+
+- A Re 1e5 el sesgo del dt era pequeño (< 0.5 % salvo γ-Reθ en α 6-10, donde el viejo no convergía).
+  Las conclusiones frente a XFOIL de arriba se mantienen: γ-Reθ en α 4 da Cl −5 %, Cd +8 %, L/D 31.0
+  frente a 35.3.
+- Pendiente dCl/dα (α ≤ 6): SA 0.100, γ-Reθ 0.127, XFOIL 0.111 /grado. Figura: `polares/polar.png`.
+
 ## Confirmación a t\* = 40 — el fallo no es transitorio, y la solución es inestacionaria
 
 Dos corridas más, `sa_t40/` y `gr_n5_t40/`, para descartar que el +51 % de `Cd_p`

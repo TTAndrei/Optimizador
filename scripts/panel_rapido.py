@@ -10,7 +10,7 @@ import sys
 import numpy as np
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, os.path.join(RAIZ, "Sim_Cartesiano"))
+sys.path.insert(0, os.path.join(RAIZ, "archivo", "Sim_Cartesiano"))
 import bl_correction as B  # noqa: E402
 
 

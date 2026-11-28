@@ -3,9 +3,13 @@ r"""Polar del solver curvilineo contra la de XFOIL que ya esta en el repo.
     PYTHONPATH=. .venv/bin/python scripts/polar_curvo.py --modelo none
     PYTHONPATH=. .venv/bin/python scripts/polar_curvo.py --modelo gamma_retheta --tu 0.070
     PYTHONPATH=. .venv/bin/python scripts/polar_curvo.py --comparar sa gamma_retheta_tu0.070
+    # un proceso por angulo (cada uno escribe punto_aXX.json; polar.json junta los que haya):
+    PYTHONPATH=. .venv/bin/python scripts/polar_curvo.py --modelo none --angulos 4 --t_final 40
+    # otro Re, malla con y+ < 1 y precision de `malla_para_re`, carpeta propia:
+    PYTHONPATH=. .venv/bin/python scripts/polar_curvo.py --modelo none --re 6e6 --malla_re \
+        --destino validacion/v25_naca0012_re6e6/polar --angulos 10
 
-Los angulos son los de
-`Sim_Cartesiano/results/1eraGranOptimizacion/verificacion_numerica/validacion_xfoil.json`
+Los angulos son los de `validacion/datos/xfoil_naca0012_re1e5_n9.json`
 (airfoiltools, **Ncrit = 9**), para poder poner las dos curvas en los mismos
 ejes sin interpolar. Por eso el barrido de transicion se pide con
 `--tu 0.070`, que es el `Ncrit = 9` por la relacion de Mack
@@ -33,8 +37,7 @@ from curvo.solver import Solver
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SALIDA = os.path.join(RAIZ, "validacion", "v6_transicion_naca0012", "polares")
-XFOIL = os.path.join(RAIZ, "Sim_Cartesiano", "results", "1eraGranOptimizacion",
-                     "verificacion_numerica", "validacion_xfoil.json")
+XFOIL = os.path.join(RAIZ, "validacion", "datos", "xfoil_naca0012_re1e5_n9.json")
 
 ANGULOS = (0.0, 2.0, 4.0, 6.0, 8.0, 10.0)
 CASO = dict(perfil="NACA_0012_sharp", re=1.0e5, u_inf=1.0, dt=2.5e-3,
@@ -46,22 +49,46 @@ def etiqueta(modelo, tu):
     return modelo if modelo == "none" else "%s_tu%.3f" % (modelo, tu)
 
 
-def correr(modelo, tu, angulos=ANGULOS, **cambios):
+def y_mas_max(s):
+    """y+ maximo de la primera celda, sqrt(|u1| d1 / nu) (como validacion/v22_drs/drs.py)."""
+    h = lambda a: a.get() if hasattr(a, "get") else np.asarray(a)  # noqa: E731
+    c = fz._celdas_perfil(s.info)
+    g = fz.geometria_pared(s.met, s.info)
+    d1 = np.abs((h(s.met.xc[0])[c] - g["x"]) * g["nx"] + (h(s.met.yc[0])[c] - g["y"]) * g["ny"])
+    return float(np.sqrt(np.hypot(h(s.u[0])[c], h(s.v[0])[c]) * d1 / s.nu).max())
+
+
+def juntar(destino):
+    """polar.json con todos los punto_a*.json de la carpeta, ordenados por alfa."""
+    pts = sorted((json.load(open(os.path.join(destino, f))) for f in os.listdir(destino)
+                  if f.startswith("punto_a")), key=lambda d: d["punto"]["alfa"])
+    json.dump({"caso": pts[-1]["caso"], "puntos": [d["punto"] for d in pts]},
+              open(os.path.join(destino, "polar.json"), "w"), indent=1)
+
+
+def correr(modelo, tu, angulos=ANGULOS, destino=None, malla_re=False, nivel=1.0, lejos=None,
+           dt_local=None, **cambios):
     import cupy as cp
 
     c = dict(CASO, **cambios)
-    destino = os.path.join(SALIDA, etiqueta(modelo, tu))
+    destino = destino or os.path.join(SALIDA, etiqueta(modelo, tu))
     os.makedirs(destino, exist_ok=True)
     nu = c["u_inf"] / c["re"]
     px, py = M.leer_dat(os.path.join(RAIZ, "profiles", c["perfil"]))
-    X, Y, info = M.generar_c(px, py)
+    # nivel: la misma regla que validacion/v22_drs/drs.py (superficie, estela y crecimiento)
+    kw = dict(n_sup=int(M.N_SUPERFICIE * nivel), n_estela=int(M.N_ESTELA * nivel),
+              crecimiento=M.CRECIMIENTO ** (1 / nivel))
+    if lejos:
+        kw["distancia_lejos"] = lejos
+    X, Y, info = M.generar_c(px, py, **kw, **(M.malla_para_re(c["re"]) if malla_re else {}))
+    tipo = M.precision_para_re(c["re"]) if malla_re else np.float32
     pasos = int(round(c["t_final"] / c["dt"]))
 
     filas = []
     for alfa in angulos:
         s = Solver(X, Y, info, nu=nu, u_inf=c["u_inf"], alfa=alfa, dt=c["dt"],
-                   xp=cp, dtype=np.float32, turbulento=True,
-                   transicion=modelo, tu_inf=tu)
+                   xp=cp, dtype=tipo, turbulento=True,
+                   transicion=modelo, tu_inf=tu, dt_local=dt_local)
         parada = cvg.ParadaFuerzas(tol=c["tol_fuerzas"])
         t0, k_final = time.time(), pasos
         for k in range(pasos + 1):
@@ -90,7 +117,8 @@ def correr(modelo, tu, angulos=ANGULOS, **cambios):
                       "nut_nu": float(s.nu_t.max()) / nu,
                       "x_tr_sup": x_tr["sup"], "x_tr_inf": x_tr["inf"],
                       "t_corrido": k_final * c["dt"],
-                      "convergida": bool(r["convergida"]),
+                      "convergida": bool(r["convergida"]), "divergida": bool(r.get("divergida")),
+                      "y_mas_max": y_mas_max(s),
                       "segundos": time.time() - t0})
         print("alfa %4.1f  Cl %.4f  Cd %.5f  L/D %5.1f  x_tr %.3f  "
               "t*=%.1f%s  %.0fs"
@@ -98,10 +126,16 @@ def correr(modelo, tu, angulos=ANGULOS, **cambios):
                  filas[-1]["x_tr_sup"], filas[-1]["t_corrido"],
                  "" if filas[-1]["convergida"] else " (NO convergida)",
                  filas[-1]["segundos"]), flush=True)
-
-    json.dump({"caso": dict(c, transicion=modelo, tu_inf=tu, celdas=int(
-        s.met.J.size)), "puntos": filas},
-        open(os.path.join(destino, "polar.json"), "w"), indent=1)
+        caso = dict(c, transicion=modelo, tu_inf=tu, malla_re=malla_re, nivel=nivel, lejos=lejos,
+                    dt_local=dt_local,
+                    dtype=str(s.dtype),
+                    celdas=int(s.met.J.size))
+        json.dump({"caso": caso, "punto": filas[-1]},
+                  open(os.path.join(destino, "punto_a%05.1f.json" % alfa), "w"), indent=1)
+        g = fz.geometria_pared(s.met, info)
+        np.savez(os.path.join(destino, "cp_a%05.1f.npz" % alfa), x=g["x"], y=g["y"],
+                 cp=fz.coeficiente_de_presion(s.met, s.p, info, c["u_inf"]))
+    juntar(destino)
     return filas
 
 
@@ -129,7 +163,10 @@ def comparar(*etiquetas):
     print("| caso | dCl/dalfa | Cl(4) | Cd(4) | L/D max | x_tr(4) |")
     print("|---|---|---|---|---|---|")
     for e in etiquetas:
-        d = json.load(open(os.path.join(SALIDA, e, "polar.json")))
+        ruta = os.path.join(SALIDA, e)        # e puede ser una ruta absoluta
+        if any(f.startswith("punto_a") for f in os.listdir(ruta)):
+            juntar(ruta)
+        d = json.load(open(os.path.join(ruta, "polar.json")))
         a = [p["alfa"] for p in d["puntos"]]
         cl = [p["Cl"] for p in d["puntos"]]
         cd = [p["Cd"] for p in d["puntos"]]
@@ -164,8 +201,18 @@ if __name__ == "__main__":
     p.add_argument("--tu", type=float, default=0.070)
     p.add_argument("--comparar", nargs="+", metavar="ETIQUETA")
     p.add_argument("--angulos", type=float, nargs="+", default=list(ANGULOS))
+    p.add_argument("--re", type=float, default=CASO["re"])
+    p.add_argument("--perfil", default=CASO["perfil"])
+    p.add_argument("--t_final", type=float, default=CASO["t_final"])
+    p.add_argument("--malla_re", action="store_true", help="malla y dtype de malla_para_re(re)")
+    p.add_argument("--destino", help="carpeta de salida (defecto: v6/polares/<etiqueta>)")
+    p.add_argument("--nivel", type=float, default=1.0, help="refino de malla (regla de drs.py)")
+    p.add_argument("--lejos", type=float, help="distancia al lejano en cuerdas (defecto de generar_c)")
+    p.add_argument("--dt_local", type=float, help="factor maximo del dt por celda (Solver dt_local)")
     a = p.parse_args()
     if a.comparar:
         comparar(*a.comparar)
     else:
-        correr(a.modelo, a.tu, tuple(a.angulos))
+        correr(a.modelo, a.tu, tuple(a.angulos), destino=a.destino, malla_re=a.malla_re,
+               nivel=a.nivel, lejos=a.lejos, dt_local=a.dt_local,
+               re=a.re, perfil=a.perfil, t_final=a.t_final)

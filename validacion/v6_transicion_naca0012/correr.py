@@ -49,7 +49,8 @@ AQUI = os.path.dirname(os.path.abspath(__file__))
 CASO = dict(perfil="NACA_0012_sharp", alfa=5.0, re=1.0e5, u_inf=1.0,
             distancia_lejos=None, x_salida=None,
             dt=2.5e-3, t_final=20.0, cada_historia=20, cada_campo=40,
-            tol_fuerzas=0.0, transicion="gamma_retheta", tu_inf=0.371)
+            tol_fuerzas=0.0, transicion="gamma_retheta", tu_inf=0.371,
+            malla=None, dtype="float32")  # dtype: "float64" si float32 no basta; kwargs extra para generar_c (dn_pared, base_recta...): ver docs/PROTOCOLO_SIMULACION.md
 BC = dict(oeste=None, este=None)
 
 
@@ -94,6 +95,7 @@ def main(carpeta=None, **cambios):
         kw["distancia_lejos"] = c["distancia_lejos"]
     if c["x_salida"] is not None:
         kw["x_out"] = c["x_salida"]
+    kw.update(c["malla"] or {})
     X, Y, info = M.generar_c(px, py, **kw)
     # `perfil=`, no posicional: posicional cae en `limites` y entonces las metricas
     # de pared se miden sobre el corte de estela y ASPECTO_MAX pisa el umbral de aviso.
@@ -110,7 +112,7 @@ def main(carpeta=None, **cambios):
     figura_malla(X, Y, info, cal, c)
 
     s = Solver(X, Y, info, nu=nu, u_inf=c["u_inf"], alfa=c["alfa"], dt=c["dt"],
-               xp=cp, dtype=np.float32, turbulento=True, cronometro=True,
+               xp=cp, dtype=np.dtype(c["dtype"]), turbulento=True, cronometro=True,
                transicion=c["transicion"], tu_inf=c["tu_inf"])
     print("transicion %s, Tu = %g %%%s"
           % (c["transicion"], c["tu_inf"],
@@ -156,6 +158,9 @@ def main(carpeta=None, **cambios):
                          s.divergencia(), it_s, ahora - t0, ciclos]
                         + list(diagnostico())
                         + [e["gamma"][r] for r in sorted(e["gamma"])])
+            # un NaN no para el solver: sigue a ~0.9 pasos/s con el Poisson al tope de ciclos
+            if not abs(e["superficie"]) < 50.0:
+                raise FloatingPointError("divergido en t=%.3f: Cl=%r" % (k * c["dt"], e["superficie"]))
             if parada is not None and parada.anotar(k * c["dt"],
                                                     e["superficie"],
                                                     f["Cd"])["ok"]:

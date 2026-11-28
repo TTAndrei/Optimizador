@@ -1,0 +1,32 @@
+{
+ "args": {
+  "perfil": "NACA_0012_sharp",
+  "ley": "fijo",
+  "a0": 4.0,
+  "a1": 6.0,
+  "A": 2.0,
+  "k": 0.1,
+  "t0": 0.0,
+  "re": 100000.0,
+  "turbulento": true,
+  "dt": 0.0025,
+  "t_final": 3.0,
+  "pasos_max": 30000,
+  "cada": 10,
+  "salida": "validacion/v9_cabeceo/coste_fijo_1",
+  "polar": null,
+  "estaticos": [],
+  "reanudar": false,
+  "cpu": false
+ },
+ "cuerda": 0.9999898825962242,
+ "nu": 1e-05,
+ "re": 99998.98825962242,
+ "pasos_corridos": 1200,
+ "t_final": 3.0,
+ "segundos": 64.94420125000033,
+ "ms_por_paso": 54.12016770833361,
+ "ms_por_paso_tras_200": 54.27081148400066,
+ "divergencia": 3.702661842908128e-06,
+ "segundos_total": 64.94420125000033
+}

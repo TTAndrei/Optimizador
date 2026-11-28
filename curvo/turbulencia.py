@@ -37,8 +37,10 @@ y las tres son consecuencia de la malla, no gusto:
    modelo revienta en 25 pasos (medido: `nu_t/nu` = 4685 al paso 20, momento a
    NaN al 25).
 
-   La salida no es sub-dividir sino **integrar el par produccion-destruccion en
-   forma cerrada**. Con `S~`, `f_w` y `d` congelados en el paso, la parte fuente
+   La salida no es sub-dividir sino **acotar el par produccion-destruccion por el
+   equilibrio local**. Hoy va con una diagonal de Newton por puntos (ver
+   `avanzar_sa`): positiva y con el punto fijo del modelo exacto para cualquier dt.
+   Antes iba integrado en forma cerrada (abajo), que movia el estacionario con el dt. Con `S~`, `f_w` y `d` congelados en el paso, la parte fuente
    de la ecuacion es la logistica
 
        d(nt)/dt = a nt - b nt^2,   a = c_b1 S~,   b = c_w1 f_w / d^2
@@ -46,7 +48,7 @@ y las tres son consecuencia de la malla, no gusto:
    cuya solucion exacta `nt / (e^{-a dt} + b nt (1 - e^{-a dt})/a)` es positiva,
    monotona y **acotada por el equilibrio local `a/b`** para cualquier `dt`. La
    produccion deja de poder disparar el campo y la destruccion deja de necesitar
-   el tratamiento implicito por puntos. Ver `fuente_logistica`.
+   el tratamiento implicito por puntos. Ver `fuente_logistica` (ya no la usa el solver).
 
 **Euler atras, no BDF2.** `nu_tilde` tiene que ser positiva y BDF2 no es monotono
 (barrera de Bolley-Crouzeix, medido en F3: pico 1.077 con el mismo `dt`). El
@@ -71,7 +73,8 @@ CONSTANTES = {
     "cw2": 0.3,
     "cw3": 2.0,
     "cv1": 7.1,
-    "chi_max": 5.0e3,          # tope de seguridad de chi = nu_tilde/nu
+    "chi_max": 1.0e7,          # tope de seguridad de chi = nu_tilde/nu. 5e3 recortaba la
+                               # turbulencia a Re >= 1e8 (medido chi ~3e5-9e5 a Re 1e8-1e9)
     "stilde_suelo": 0.3,       # S~ >= 0.3 |omega|, el recorte estandar
     "r_max": 10.0,
 }
@@ -82,13 +85,19 @@ CONSTANTES["cw1"] = (CONSTANTES["cb1"] / CONSTANTES["kappa"] ** 2
 def distancia_a_pared(met, info, trozo=4096):
     """Distancia de cada centroide al perfil. Geometria pura, se calcula una vez.
 
-    Minimo sobre los segmentos de la linea `j=0` que son pared. Se trocea por
+    Minimo sobre los segmentos de la linea `j=0` que son pared, y sobre las caras de
+    suelo del borde exterior si las hay (`info["norte"]`, `malla_suelo.py`). Se trocea por
     columnas de celdas para no construir la matriz entera celda x segmento.
     """
     xp = met.xp
     i0, i1 = int(info["perfil"][0]), int(info["perfil"][1])
     ax, ay = met.X[0, i0:i1 - 1], met.Y[0, i0:i1 - 1]
     bx, by = met.X[0, i0 + 1:i1], met.Y[0, i0 + 1:i1]
+    if "norte" in info:
+        from .malla_suelo import SUELO
+        s = xp.asarray(info["norte"] == SUELO)
+        ax, ay = xp.concatenate([ax, met.X[-1, :-1][s]]), xp.concatenate([ay, met.Y[-1, :-1][s]])
+        bx, by = xp.concatenate([bx, met.X[-1, 1:][s]]), xp.concatenate([by, met.Y[-1, 1:][s]])
     ex, ey = bx - ax, by - ay
     largo2 = xp.maximum(ex * ex + ey * ey, 1e-300)
 
@@ -217,8 +226,16 @@ def vorticidad(met, u, v, bc_u, bc_v, corte=None):
 
 def avanzar_sa(met, nu_tilde, u, v, m_xi, m_eta, d, nu, dt, bc_u, bc_v,
                bc_sa=None, corte=None, correcciones=0, fijos=None,
-               activo=None, factores=None, om=None):
-    """Un paso de `nu_tilde`. Devuelve `(nu_tilde, nu_t, info)`.
+               activo=None, factores=None, om=None, reuso=None):
+    """Un paso de `nu_tilde`. Devuelve `(nu_tilde, nu_t, info)`. `reuso`: ver `cv.avanzar`.
+
+    `nu_tilde` va en forma advectiva: a la matriz conservativa se le resta
+    `phi * div(m + w)` con la divergencia **de los mismos flujos de cara** que usa
+    la matriz, no la `q` nominal de las fuentes de masa. Asi la diagonal es la
+    suma de los flujos entrantes y la matriz es M-matriz en toda celda, cumpla o
+    no la continuidad: en las celdas de franja y agujero de una quimera no se
+    cumple (|div m| del orden del flujo) y con `q` el multigrid divergia y dejaba
+    NaN en toda la malla (DRS, nivel 1.5). Donde div m = q es lo mismo.
 
     `fijos` va tal cual a `conveccion.avanzar`: conteo fijo de ciclos V sin
     comprobar el residuo. `info["vciclos"]` es lo gastado.
@@ -245,21 +262,43 @@ def avanzar_sa(met, nu_tilde, u, v, m_xi, m_eta, d, nu, dt, bc_u, bc_v,
         om = vorticidad(met, u, v, bc_u, bc_v, corte)
     g_prod, g_dest = factores if factores is not None else (None, None)
 
-    # Produccion y destruccion juntas, integradas exactas como logistica. Se
-    # pasan al transporte como el incremento equivalente: `dt * fuente` vale
-    # `nt_fuente - nt >= -nt`, asi que el termino independiente sigue siendo
-    # positivo y `nu_tilde` no puede cambiar de signo.
-    fuente = (fuente_logistica(nt, om, d, nu, dt, xp, g_prod, g_dest)
-              - nt) / dt
+    # Fuente s = P - D con diagonal de Newton por puntos:
+    #   (nt' - nt)/dt + T(nt') = s(nt) + K (nt - nt'),   K = max(b nt, -ds/dnt).
+    # El punto fijo es el del modelo, sea cual sea el dt. K >= b nt deja el termino
+    # independiente s + K nt >= P >= 0: positiva (M-matriz). Con K = b nt (Patankar)
+    # oscilaba junto a la pared, donde P depende de nt por S~; ds/dnt por diferencia.
+    # La logistica integrada en dt (`fuente_logistica`) movia el punto fijo con el dt:
+    # Cl 2 % y Cd 9 % por cada mitad de dt (validacion/v22_drs/rc_dt).
+    prod, dest, _ = terminos(nt, om, d, nu, xp, g_prod, g_dest)
+    fuente = prod - dest
+    dnt = 1e-3 * (nt + nu)
+    prod2, dest2, _ = terminos(nt + dnt, om, d, nu, xp, g_prod, g_dest)
+    K = xp.maximum(dest / xp.maximum(nt, 1e-30), (fuente - (prod2 - dest2)) / dnt)
+    fuente = fuente + K * nt
 
-    # c_b2 |grad nu_tilde|^2 / sigma, explicito. El resto de la difusion va en la
-    # matriz, en forma conservativa y con el coeficiente por cara.
-    gx, gy = op.gradiente(met, nt, corte=corte, **(bc_sa or {}))
-    fuente = fuente + c["cb2"] / c["sigma"] * (gx * gx + gy * gy)
+    # c_b2 |grad nt|^2 / sigma = grad(nt^n) . grad(nt^{n+1}) * c_b2/sigma, que es una
+    # ADVECCION con w = -(c_b2/sigma) grad(nt^n): implicita y upwind no puede crear
+    # extremos. Explicito, en las celdas de estela de 1e-8 c (Re 1e9) aportaba 1e11
+    # nu por paso y lo disparaba todo. Flujo de cara con la parte ortogonal del
+    # gradiente (a = S.S/V); restar phi*div(w) deja la forma no conservativa.
+    # shortcut: sin el termino cruzado b de grad(nt).S, 1.er orden en mallas oblicuas.
+    k = c["cb2"] / c["sigma"]
+    mw_xi = xp.zeros_like(m_xi)
+    mw_eta = xp.zeros_like(m_eta)
+    mw_xi[:, 1:-1] = -k * met.a_xi[:, 1:-1] * (nt[:, 1:] - nt[:, :-1])
+    mw_eta[1:-1] = -k * met.a_eta[1:-1] * (nt[1:] - nt[:-1])
+    if bc_sa is not None and op._per(bc_sa.get("oeste")):   # costura de la malla O
+        mw_xi[:, 0] = mw_xi[:, -1] = -k * met.a_xi[:, 0] * (nt[:, 0] - nt[:, -1])
+    if corte is not None:                       # cara del corte: vecina = celda espejo
+        mw_eta[0] = xp.where(corte, -k * met.a_eta[0] * (nt[0] - nt[0, ::-1]), 0.0)
+    div_w = (mw_xi[:, 1:] - mw_xi[:, :-1] + mw_eta[1:] - mw_eta[:-1]
+             + m_xi[:, 1:] - m_xi[:, :-1] + m_eta[1:] - m_eta[:-1])
 
-    nuevo, info = cv.avanzar(met, nt, m_xi, m_eta, dt=dt,
+    nuevo, info = cv.avanzar(met, nt, m_xi + mw_xi, m_eta + mw_eta, dt=dt,
                              nu=(nu + nt) / c["sigma"], bc=bc_sa, corte=corte,
                              fuente=fuente, correcciones=correcciones,
-                             fijos=fijos, activo=activo)
-    nuevo = xp.maximum(nuevo, 0.0)
+                             fijos=fijos, activo=activo,
+                             sumidero=-div_w / met.J + K, reuso=reuso)
+    # red de seguridad, inactiva en regimen: tope chi_max del modelo
+    nuevo = xp.clip(nuevo, 0.0, c["chi_max"] * nu)
     return nuevo, viscosidad_turbulenta(nuevo, nu, xp), info

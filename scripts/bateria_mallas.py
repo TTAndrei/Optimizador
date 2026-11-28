@@ -84,7 +84,7 @@ def cargar_casos(limite_ga):
             casos.append(("uiuc", os.path.basename(ruta), *M.leer_dat(ruta)))
         except (ValueError, UnicodeDecodeError) as exc:
             casos.append(("uiuc", os.path.basename(ruta), None, str(exc)))
-    with open(os.path.join(RAIZ, "Sim_Cartesiano", "aprendizaje_ML.jsonl"), encoding="utf-8") as f:
+    with open(os.path.join(RAIZ, "archivo", "Sim_Cartesiano", "aprendizaje_ML.jsonl"), encoding="utf-8") as f:
         for n, linea in enumerate(f):
             if limite_ga and n >= limite_ga:
                 break

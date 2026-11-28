@@ -15,7 +15,7 @@ cuerpo sea un perfil aislado.
 SA-BC (Bas-Cakmakcioglu, algebraico) se porto como comparacion barata y se
 quito el 2026-09-23: su polar del NACA 0012 a Re=1e5 entra en perdida falsa a
 alfa=10 (Cl -49 % contra XFOIL) por no tener rama de separacion. Sigue en el
-cartesiano (`Sim_Cartesiano/Simulador2D.py`).
+cartesiano (`archivo/Sim_Cartesiano/Simulador2D.py`).
 
 Tres cosas de este acoplo que no son gusto y conviene entender antes de tocarlas.
 
@@ -171,8 +171,8 @@ def re_theta_t(tu, lam, xp=np):
         base = 331.50 * (tu - 0.5658) ** (-0.671)
 
     f_adv = 1.0 + (12.986 * lam + 123.66 * lam ** 2 + 405.689 * lam ** 3) \
-        * np.exp(-((tu / 1.5) ** 1.5))
-    f_fav = 1.0 + 0.275 * (1.0 - xp.exp(-35.0 * lam)) * np.exp(-tu / 0.5)
+        * float(np.exp(-((tu / 1.5) ** 1.5)))
+    f_fav = 1.0 + 0.275 * (1.0 - xp.exp(-35.0 * lam)) * float(np.exp(-tu / 0.5))
     f = xp.where(lam <= 0.0, f_adv, f_fav)
 
     return xp.maximum(base * f, c["rethetat_min"])
@@ -239,7 +239,7 @@ def re_omega(om, d, nu, xp=np):
     c = CONSTANTES
     d2 = xp.maximum(d * d, 1e-30)
     pared = 6.0 * nu / (c["beta1"] * d2)
-    log = om / np.sqrt(c["beta_est"])
+    log = om / float(np.sqrt(c["beta_est"]))
     return xp.maximum(pared, log) * d2 / nu
 
 
@@ -373,8 +373,8 @@ def factores_gamma_retheta(gamma_eff, xp=np):
 # ---------------------------------------------------------------------------
 def avanzar(met, gamma, rethetat, u, v, m_xi, m_eta, d, nu, nu_t, dt,
             bc_u, bc_v, bc_gamma, bc_ret, tu, corte=None, correcciones=0,
-            fijos=None, activo=None):
-    """Un paso de `gamma` y `Re~_theta_t`.
+            fijos=None, activo=None, reuso=None):
+    """Un paso de `gamma` y `Re~_theta_t`. `reuso`: pareja de dicts (gamma, Re_theta), ver `cv.avanzar`.
 
     Devuelve `(gamma, rethetat, factores, info)`, con `factores` la pareja
     `(g_prod, g_dest)` que `turbulencia.avanzar_sa` aplica a produccion y
@@ -407,7 +407,7 @@ def avanzar(met, gamma, rethetat, u, v, m_xi, m_eta, d, nu, nu_t, dt,
                                  corte=corte, fuente=sp_g, sumidero=sc_g,
                                  correcciones=correcciones,
                                  fijos=None if fijos is None else fijos[0],
-                                 activo=activo)
+                                 activo=activo, reuso=None if reuso is None else reuso[0])
     g_nuevo = xp.clip(g_nuevo, 0.0, 1.0)
 
     sp_r, sc_r, f_thetat = fuentes_rethetat(u, v, g_nuevo, rethetat, om, d, nu,
@@ -417,7 +417,7 @@ def avanzar(met, gamma, rethetat, u, v, m_xi, m_eta, d, nu, nu_t, dt,
                                  corte=corte, fuente=sp_r, sumidero=sc_r,
                                  correcciones=correcciones,
                                  fijos=None if fijos is None else fijos[1],
-                                 activo=activo)
+                                 activo=activo, reuso=None if reuso is None else reuso[1])
     r_nuevo = xp.maximum(r_nuevo, c["rethetat_min"])
 
     g_ef = gamma_efectiva(g_nuevo, r_nuevo, s, d, nu, nu_t, f_thetat, xp)

@@ -1068,6 +1068,76 @@ def generar_c(px, py, dn_pared=DN_PARED, crecimiento=CRECIMIENTO,
     return X, Y, info
 
 
+YMAS_OBJETIVO = 0.8
+"""y+ maximo (primer centro de celda) al que apunta `malla_para_re`; margen sobre 1."""
+
+DN_RE1E5 = 4.5e-5
+"""Paso de pared que da y+max ~0.8 a Re 1e5 (medido: 8e-5 -> 1.23 a alfa 4, 1.37 en la polar 0-15)."""
+
+
+DN_POR_DECADA = {5: DN_RE1E5, 6: 8.6e-6, 7: 1.39e-6, 8: 1.54e-7, 9: 2.66e-8, 10: 9.5e-9}
+"""dn que da y+max 0.8 en cada decada de Re: dn_medido * 0.8 / y+max, con y+ lineal en dn
+(subcapa viscosa). Medido a t*=8, alfa 4, ganador, dn ~ Re^-0.9 (v10 `pruebas/`, 2026-11-20):
+y+max 0.53 / 0.41 / 0.47 / 0.34 / 0.12 en 1e6-1e10. Re 1e5 se deja en el valor validado."""
+
+
+def malla_para_re(re, ymas=YMAS_OBJETIVO):
+    """kwargs de `generar_c` para que y+ < 1 en toda la pared a ese Reynolds.
+
+    Hasta Re 1e5, y+ ~ dn Re^0.9; por encima, `DN_POR_DECADA` (calibrado midiendo).
+    Nunca mas grueso que DN_PARED.
+    Por debajo del defecto:
+      - `base_recta=False`: la base recta da celdas J<=0 en la esquina del TE con
+        dn < 6e-5; la cola (1 % c) es valida hasta 1e-8.
+      - `aspecto_max` escalado con dn: con el 100 fijo el tope ds/100 pisa el dn
+        pedido sobre el cuerpo y bajar dn no hace nada; escalado, la estela
+        lejana conserva la misma relacion dn/dn_pared que la malla por defecto.
+    Ver docs/PROTOCOLO_SIMULACION.md; verificar siempre el y+ medido.
+    """
+    if re <= 1e5:
+        dn = DN_RE1E5 * (1e5 / re) ** 0.9
+    else:   # log-log entre las decadas medidas; fuera, con la pendiente de la ultima
+        lr = np.log10(re)
+        k = min(int(np.floor(lr)), 9)
+        a, b = np.log10(DN_POR_DECADA[k]), np.log10(DN_POR_DECADA[k + 1])
+        dn = 10 ** (a + (b - a) * (lr - k))
+    dn = min(DN_PARED, dn * ymas / YMAS_OBJETIVO)
+    if dn >= DN_PARED:
+        return {}
+    return dict(dn_pared=dn, base_recta=False, aspecto_max=ASPECTO_MAX * DN_PARED / dn)
+
+
+def malla_precisa(re, ymas=YMAS_OBJETIVO):
+    """kwargs de `generar_c` para simulaciones de exactitud: `malla_para_re` + 512 puntos en
+    superficie, 128 en estela y crecimiento 1.08 (~110k celdas a Re 1e5, x2.7 la estandar).
+
+    Estudio en AnalisisGanador/resolucion (Re 1e5, alfa 4/8/12): a <=0.6 % de Cl y Cd de la
+    malla 768/1.08; la estandar 256/1.12 queda a 1.5-2 % en Cl y 2-5 % en Cd. El Cl aun baja
+    ~1 % mas al extrapolar (convergencia lenta en n_sup).
+    """
+    return dict(malla_para_re(re, ymas), n_sup=512, n_estela=128, crecimiento=1.08)
+
+
+DN_MIN_FLOAT32 = 2.0e-6
+"""Por debajo, float32 da NaN en <20 pasos con cualquier dt (Re 1e7-1e10), tambien con
+SA arreglado: es precision. Con 5.7e-6 (Re 1e6) f32 y f64 dan lo mismo a t*=1 (Cl 0.808)
+y f32 va x3.2 mas rapido."""
+
+
+def precision_para_re(re):
+    """dtype del solver para la malla de `malla_para_re(re)`."""
+    dn = malla_para_re(re).get("dn_pared", DN_PARED)
+    return "float64" if dn < DN_MIN_FLOAT32 else "float32"
+
+
+def dt_para_re(re):
+    """Paso de tiempo: 2.5e-3 en todo el rango. Las divergencias de arranque que
+    pedian 1e-3 desde Re 1e6 eran SA (c_b2 explicito y correccion TVD con CFL >> 1,
+    ver curvo/turbulencia.py); arreglado, 2.5e-3 aguanta t*=2 a Re 1e8-1e10 (f64)
+    y Re 1e6 (f32)."""
+    return 2.5e-3
+
+
 # ----------------------------------------------------------------------------
 # Metricas (por vertices: conservacion geometrica exacta)
 # ----------------------------------------------------------------------------

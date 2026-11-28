@@ -20,8 +20,8 @@ ESTACIONES = (0.05, 0.1, 0.2, 0.4, 0.6, 0.8, 0.95)   # x/c de los perfiles de BL
 
 # Polares XFOIL de AirfoilTools ya cacheadas en el repo. `Ncrit` fija lo agresiva
 # que es la transicion: 5 es tunel ruidoso, 9 es el valor limpio de libro.
-XFOIL = {5: "Sim_Cartesiano/data/xfoil/xf-n0012-il-100000-n5.csv",
-         9: "Sim_Cartesiano/data/ComparativasReales/NACA0012_100k_Xfoil.csv"}
+XFOIL = {5: "validacion/datos/xfoil_naca0012_re1e5_n5.csv",
+         9: "validacion/datos/xfoil_naca0012_re1e5_n9.csv"}
 RAIZ = os.path.abspath(os.path.join(AQUI, "..", ".."))
 
 

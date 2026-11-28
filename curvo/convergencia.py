@@ -159,6 +159,8 @@ class ParadaFuerzas:
 
     `anotar` devuelve el estado de la ultima comprobacion; su clave `ok` es la
     que se mira para parar. Los dos coeficientes tienen que pasar a la vez.
+    Con Cl o Cd no finitos tambien `ok` (parar), con `divergida=True`: la
+    convergencia se lee de `resumen()["convergida"]`, no de `ok`.
     """
 
     def __init__(self, tol=TOL, tol_cd=None, ventana=1.0, min_t=5.0,
@@ -177,6 +179,9 @@ class ParadaFuerzas:
         self.t.append(float(t))
         self.serie["Cl"].append(float(cl))
         self.serie["Cd"].append(float(cd))
+        if not (np.isfinite(cl) and np.isfinite(cd)):     # NaN/inf: parar ya, sin darla por convergida
+            self.estado = dict(self.estado or {}, t=float(t), n=len(self.t), ok=True, divergida=True)
+            return self.estado
 
         e = {n: estado_serie(self.t, self.serie[n], self.tol[n], self.ventana)
              for n in ("Cl", "Cd")}
@@ -196,6 +201,8 @@ class ParadaFuerzas:
         if self.estado is None:
             return {"convergida": False}
         e = self.estado
+        if e.get("divergida"):
+            return {"convergida": False, "divergida": True, "t": e["t"], "muestras": e["n"]}
         return {"convergida": e["ok"], "t": e["t"], "muestras": e["n"],
                 "ventana": e["Cl"]["ventana"],
                 "tol": dict(self.tol),

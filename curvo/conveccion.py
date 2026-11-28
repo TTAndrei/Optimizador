@@ -39,7 +39,7 @@ import numpy as np
 
 from . import operadores as op
 from .metrica import xp_de
-from .multigrid import Sistema, jerarquia, resolver
+from .multigrid import Sistema, jerarquia, refrescar, resolver
 
 __all__ = [
     "AIRE",
@@ -120,6 +120,25 @@ def _lleva(v, xp):
     return xp.asarray(v)
 
 
+_CONST = {}
+
+
+def _dev(v, xp):
+    """`xp.asarray(v)`, pero un escalar de Python se sube una vez y se reutiliza.
+
+    Mismo array (0-d, float64 para un float) que `asarray`, asi que la promocion de tipos y el
+    resultado son los mismos; lo que se ahorra es una copia al dispositivo por uso, ~10 por paso.
+    """
+    if xp is np or not np.isscalar(v):
+        return xp.asarray(v)
+    k = (type(v), v, xp.cuda.Device().id)
+    if k not in _CONST:
+        if len(_CONST) > 512:           # cabeceo: la frontera lejana cambia cada paso
+            _CONST.clear()
+        _CONST[k] = xp.asarray(v)
+    return _CONST[k]
+
+
 def _bc_en(bc, xp):
     """Normaliza el diccionario de fronteras y lleva los valores al dispositivo."""
     d = {k: (None if bc is None else bc.get(k)) for k in
@@ -128,7 +147,9 @@ def _bc_en(bc, xp):
 
 
 def corte_de_estela(info, nx, xp=np):
-    """Mascara (nx,) de las celdas de `j=0` que son corte y no pared."""
+    """Mascara (nx,) de las celdas de `j=0` que son corte y no pared. None en la malla O."""
+    if info.get("topologia") == "O":
+        return None
     i0, i1 = info["perfil"]
     m = np.ones(nx, dtype=bool)
     m[i0:i1 - 1] = False
@@ -149,9 +170,12 @@ def _difusiones(met, nu, bc, corte):
     nu_xi, nu_eta = op._nu_en_caras(met, nu)
     d_xi = nu_xi * met.a_xi + xp.zeros_like(met.a_xi)
     d_eta = nu_eta * met.a_eta + xp.zeros_like(met.a_eta)
-    d_xi[:, 0] = 2.0 * d_xi[:, 0] if bc["oeste"] is not None else 0.0
-    d_xi[:, -1] = 2.0 * d_xi[:, -1] if bc["este"] is not None else 0.0
+    if not op._per(bc["oeste"]):                # en O la costura es cara interior
+        d_xi[:, 0] = 2.0 * d_xi[:, 0] if bc["oeste"] is not None else 0.0
+        d_xi[:, -1] = 2.0 * d_xi[:, -1] if bc["este"] is not None else 0.0
     d_n = 2.0 * d_eta[-1] if bc["norte"] is not None else 0.0 * d_eta[-1]
+    if hasattr(bc["norte"], "shape"):           # NaN = cara de gradiente nulo
+        d_n = xp.where(xp.isnan(bc["norte"]), 0.0, d_n)
     d_s = 2.0 * d_eta[0] if bc["sur"] is not None else 0.0 * d_eta[0]
     if corte is not None:                       # el corte es cara interior
         d_s = xp.where(corte, d_eta[0], d_s)
@@ -160,8 +184,11 @@ def _difusiones(met, nu, bc, corte):
 
 
 def sistema(met, m_xi, m_eta, nu=0.0, dt=None, bc=None, corte=None, bdf2=False,
-            sumidero=None, activo=None, xi=True):
+            sumidero=None, activo=None, xi=True, previo=None):
     """Matriz de 5 puntos del operador implicito. Devuelve (Sistema, b_frontera).
+
+    `previo`: un `Sistema` de esta misma malla y fronteras (el del paso anterior). Se le cambian
+    los coeficientes en vez de construir otro: sin subir indices ni rehacer la jerarquia entera.
 
     `xi = False` deja el suavizador con lineas eta solas, que es lo que le
     conviene al **transporte** (ver `multigrid.Sistema.suavizar`). Esta funcion la
@@ -229,7 +256,13 @@ def sistema(met, m_xi, m_eta, nu=0.0, dt=None, bc=None, corte=None, bdf2=False,
     # el de la este/norte, hacia fuera. Con gradiente nulo el valor de cara es el
     # de la celda y no difunde: queda el flujo convectivo neto en la diagonal.
     m, d = m_xi[:, 0], d_xi[:, 0]
-    if bcs[0]["oeste"] is None:
+    if op._per(bcs[0]["oeste"]):
+        # costura de la malla O: la cara 0 (== N-1) separa la celda nx-1 de la 0
+        aW[:, 0] = xp.maximum(m, 0.0) + d
+        aE[:, -1] = xp.maximum(-m, 0.0) + d
+        aP[:, 0] += xp.maximum(-m, 0.0) + d
+        aP[:, -1] += xp.maximum(m, 0.0) + d
+    elif bcs[0]["oeste"] is None:
         aP[:, 0] += -m
     else:
         aP[:, 0] += xp.maximum(-m, 0.0) + d
@@ -238,7 +271,9 @@ def sistema(met, m_xi, m_eta, nu=0.0, dt=None, bc=None, corte=None, bdf2=False,
             b[:, 0] += w * c["oeste"]
 
     m, d = m_xi[:, -1], d_xi[:, -1]
-    if bcs[0]["este"] is None:
+    if op._per(bcs[0]["este"]):
+        pass
+    elif bcs[0]["este"] is None:
         aP[:, -1] += m
     else:
         aP[:, -1] += xp.maximum(m, 0.0) + d
@@ -249,6 +284,13 @@ def sistema(met, m_xi, m_eta, nu=0.0, dt=None, bc=None, corte=None, bdf2=False,
     m, d = m_eta[-1], d_eta[-1]
     if bcs[0]["norte"] is None:
         aP[-1] += m
+    elif hasattr(bcs[0]["norte"], "shape"):
+        # por cara: Dirichlet donde hay valor, gradiente nulo donde NaN (malla O)
+        neu = xp.isnan(bcs[0]["norte"])
+        aP[-1] += xp.where(neu, m, xp.maximum(m, 0.0) + d)
+        w = xp.maximum(-m, 0.0) + d
+        for b, c in zip(bs, bcs):
+            b[-1] += xp.where(neu, 0.0, w * xp.nan_to_num(c["norte"]))
     else:
         aP[-1] += xp.maximum(m, 0.0) + d
         w = xp.maximum(-m, 0.0) + d
@@ -263,7 +305,7 @@ def sistema(met, m_xi, m_eta, nu=0.0, dt=None, bc=None, corte=None, bdf2=False,
     else:
         ap_s = xp.maximum(-m, 0.0) + d
         w = xp.maximum(m, 0.0) + d
-        b_s = [w * xp.asarray(c["sur"]) * xp.ones(nx, dtype=tipo) for c in bcs]
+        b_s = [w * _dev(c["sur"], xp) * xp.ones(nx, dtype=tipo) for c in bcs]
     aC = None
     if corte is not None:
         aC = xp.where(corte, xp.maximum(m, 0.0) + d, 0.0)
@@ -277,6 +319,9 @@ def sistema(met, m_xi, m_eta, nu=0.0, dt=None, bc=None, corte=None, bdf2=False,
         aP += sumidero * met.J
     if dt is not None:
         aP += (1.5 if bdf2 else 1.0) * met.J / dt
+    if previo is not None:
+        previo.actualizar(aP, aW, aE, aS, aN, aC)
+        return previo, (bs if varios else bs[0])
     return Sistema(aP, aW, aE, aS, aN, xp.zeros((ny, nx), dtype=tipo), aC,
                    activo=corte if activo is None else activo, xi=xi), \
         (bs if varios else bs[0])
@@ -337,13 +382,18 @@ def _pendiente_borde(phi_borde, valor, n):
     if valor is None:
         return None
     xp = xp_de(phi_borde)
-    return 2.0 * (phi_borde - xp.asarray(valor) * xp.ones(n, dtype=phi_borde.dtype))
+    return 2.0 * (phi_borde - _dev(valor, xp) * xp.ones(n, dtype=phi_borde.dtype))
 
 
-def fuente_diferida(met, phi, m_xi, m_eta, nu=0.0, bc=None, corte=None):
+def fuente_diferida(met, phi, m_xi, m_eta, nu=0.0, bc=None, corte=None, dt=None):
     """Termino fuente de la correccion diferida, ya integrado por celda.
 
         -div(F_conv_2 - F_conv_upwind) + div(F_dif_cruzada)
+
+    Con `dt`, la parte convectiva se multiplica en cada cara por
+    `min(1, J/(|m| dt))`: un TVD explicito solo acota con CFL <= 1. En las celdas de
+    estela de 1e-8 c (Re 1e9) el CFL local es ~1e4 y la correccion amplificaba
+    `nu_tilde` x100 por paso (y la volvia negativa); por encima de CFL 1 queda upwind.
     """
     xp = met.xp
     ny, nx = met.J.shape
@@ -358,8 +408,9 @@ def fuente_diferida(met, phi, m_xi, m_eta, nu=0.0, bc=None, corte=None):
         # multiplicarlo por la cara promociona a doble precision. Redondearlo
         # antes a la precision del campo cambia el termino de la capa de pared.
         bcs = [_bc_en(c, xp) for c in bc]
-        bc = {k: (None if bcs[0][k] is None else xp.stack(xp.broadcast_arrays(
-                  *[xp.reshape(xp.asarray(c[k]), -1) for c in bcs])))
+        bc = {k: (bcs[0][k] if bcs[0][k] is None or op._per(bcs[0][k])
+                  else xp.stack(xp.broadcast_arrays(
+                  *[xp.reshape(_dev(c[k], xp), -1) for c in bcs])))
               for k in bcs[0]}
     else:
         bc = _bc_en(bc, xp)
@@ -371,9 +422,16 @@ def fuente_diferida(met, phi, m_xi, m_eta, nu=0.0, bc=None, corte=None):
         a_s = espejo if a_s is None else xp.where(corte, espejo, a_s)
 
     c_xi = xp.zeros(cabeza + (ny, nx + 1), dtype=tipo)
-    c_xi[..., 1:-1] = _limitada(phi, m_xi[:, 1:-1],
-                                _pendiente_borde(phi[..., :, 0], bc["oeste"], ny),
-                                _pendiente_borde(phi[..., :, -1], bc["este"], ny))
+    per = op._per(bc["oeste"])
+    if per:
+        # costura: dos celdas de relleno por lado dan la UU de las caras 0 y nx
+        phi_p = xp.concatenate([phi[..., -2:], phi, phi[..., :2]], axis=-1)
+        m_p = xp.concatenate([m_xi[:, -2:-1], m_xi, m_xi[:, 1:2]], axis=1)
+        c_xi[...] = _limitada(phi_p, m_p)[..., 1:nx + 2]
+    else:
+        c_xi[..., 1:-1] = _limitada(phi, m_xi[:, 1:-1],
+                                    _pendiente_borde(phi[..., :, 0], bc["oeste"], ny),
+                                    _pendiente_borde(phi[..., :, -1], bc["este"], ny))
     c_eta = xp.zeros(cabeza + (ny + 1, nx), dtype=tipo)
     tr = lambda a: a.swapaxes(-1, -2)                               # noqa: E731
     c_eta[..., 1:-1, :] = tr(_limitada(
@@ -384,12 +442,13 @@ def fuente_diferida(met, phi, m_xi, m_eta, nu=0.0, bc=None, corte=None):
     # asi que el valor de cara se extrapola linealmente con la celda siguiente.
     # Sin esto el error es de 1.er orden en una franja de una celda de ancho y el
     # orden global se queda en 1.50 (medido); con ello sube a 1.95.
-    m = m_xi[:, 0]
-    c_xi[..., 0] = xp.where(m < 0.0,
-                            m * 0.5 * (phi[..., :, 0] - phi[..., :, 1]), 0.0)
-    m = m_xi[:, -1]
-    c_xi[..., -1] = xp.where(m > 0.0,
-                             m * 0.5 * (phi[..., :, -1] - phi[..., :, -2]), 0.0)
+    if not per:
+        m = m_xi[:, 0]
+        c_xi[..., 0] = xp.where(m < 0.0,
+                                m * 0.5 * (phi[..., :, 0] - phi[..., :, 1]), 0.0)
+        m = m_xi[:, -1]
+        c_xi[..., -1] = xp.where(m > 0.0,
+                                 m * 0.5 * (phi[..., :, -1] - phi[..., :, -2]), 0.0)
     m = m_eta[-1]
     c_eta[..., -1, :] = xp.where(
         m > 0.0, m * 0.5 * (phi[..., -1, :] - phi[..., -2, :]), 0.0)
@@ -410,6 +469,16 @@ def fuente_diferida(met, phi, m_xi, m_eta, nu=0.0, bc=None, corte=None):
         lim = xp.where(a * sa > 0.0, 2.0 * a * sa / suma, 0.0)
         c_eta[..., 0, :] = xp.where(corte, m * 0.5 * lim, c_eta[..., 0, :])
 
+    if dt is not None:
+        J = met.J
+        jx = xp.concatenate([J[:, :1], xp.minimum(J[:, 1:], J[:, :-1]), J[:, -1:]], axis=1)
+        if per:
+            jx[:, 0] = jx[:, -1] = xp.minimum(J[:, 0], J[:, -1])
+        j0 = J[0] if corte is None else xp.where(corte, xp.minimum(J[0], J[0, ::-1]), J[0])
+        je = xp.concatenate([j0[None], xp.minimum(J[1:], J[:-1]), J[-1:]], axis=0)
+        c_xi = c_xi * xp.minimum(1.0, jx / xp.maximum(xp.abs(m_xi) * dt, 1e-300))
+        c_eta = c_eta * xp.minimum(1.0, je / xp.maximum(xp.abs(m_eta) * dt, 1e-300))
+
     d_xi = op.dif_xi_caras(phi, bc["oeste"], bc["este"])
     d_eta = op.dif_eta_caras(phi, bc["sur"], bc["norte"])
     if corte is not None:
@@ -417,7 +486,7 @@ def fuente_diferida(met, phi, m_xi, m_eta, nu=0.0, bc=None, corte=None):
                                     d_eta[..., 0, :])
 
     nu_xi, nu_eta = op._nu_en_caras(met, nu)
-    x_xi = nu_xi * met.b_xi * op.a_caras_xi(d_eta)
+    x_xi = nu_xi * met.b_xi * op.a_caras_xi(d_eta, per)
     x_eta = nu_eta * met.b_eta * op.a_caras_eta(d_xi)
 
     return -op.divergencia(c_xi, c_eta) + op.divergencia(x_xi, x_eta)
@@ -433,7 +502,8 @@ def masa(met, phi):
 
 def avanzar(met, phi, m_xi, m_eta, dt=None, nu=0.0, bc=None, corte=None,
             fuente=None, correcciones=2, tol=None, ciclos=60, sis=None,
-            phi_ant=None, sumidero=None, fijos=None, activo=None):
+            phi_ant=None, sumidero=None, fijos=None, activo=None, cfl_limitada=False,
+            reuso=None):
     """Un paso implicito, o el estacionario si `dt is None`.
 
     Con `phi_ant` (el nivel n-1) el paso es **BDF2**, de 2.º orden en el tiempo;
@@ -463,6 +533,13 @@ def avanzar(met, phi, m_xi, m_eta, dt=None, nu=0.0, bc=None, corte=None,
     aritmetica de cada uno es la misma que en serie, solo intercalada -- pero
     paran juntos, cuando todos cumplen su propio criterio de residuo.
 
+    `cfl_limitada` apaga la correccion convectiva en las caras con CFL > 1 (ver
+    `fuente_diferida`). Hace el esquema espacial dependiente del dt (el estacionario
+    cambia con el), asi que `nu_tilde` ya no la usa; queda para Re > 1e8 (aparcado).
+
+    `reuso` (dict, lo guarda quien llama entre pasos): el `Sistema` y su jerarquia se reutilizan
+    con coeficientes nuevos (`sistema(previo=...)` + `refrescar`). Resultado bit a bit igual.
+
     `fijos` es una lista de `correcciones + 1` conteos de ciclos V, uno por
     iteracion externa: con ella no se mira el residuo (ver `multigrid.resolver`).
     `info["vciclos"]` devuelve los conteos gastados, que es lo que `Solver` usa
@@ -471,9 +548,13 @@ def avanzar(met, phi, m_xi, m_eta, dt=None, nu=0.0, bc=None, corte=None,
     bdf2 = phi_ant is not None
     A, b_bc = (sis if sis is not None else
                sistema(met, m_xi, m_eta, nu, dt, bc, corte, bdf2, sumidero,
-                       activo, xi=False))
+                       activo, xi=False, previo=None if reuso is None else reuso.get("A")))
+    if reuso is not None:
+        reuso["A"] = A
     if not hasattr(A, "_niveles"):          # se reutiliza si se reutiliza `sis`
         A._niveles = jerarquia(A)
+    elif getattr(A, "_sucio", False):       # `previo`: mismos niveles, coeficientes nuevos
+        refrescar(A._niveles)
     niveles = A._niveles
 
     b0 = b_bc.copy()
@@ -485,7 +566,8 @@ def avanzar(met, phi, m_xi, m_eta, dt=None, nu=0.0, bc=None, corte=None,
     x = phi.copy()
     info, gastados = {}, []
     for q in range(correcciones + 1):
-        A.b = b0 + fuente_diferida(met, x, m_xi, m_eta, nu, bc, corte)
+        A.b = b0 + fuente_diferida(met, x, m_xi, m_eta, nu, bc, corte,
+                                   dt if cfl_limitada else None)
         x, info = resolver(A, x, tol=tol, ciclos=ciclos, niveles=niveles,
                            pre=BARRIDOS, post=BARRIDOS,
                            fijos=None if fijos is None else fijos[q])

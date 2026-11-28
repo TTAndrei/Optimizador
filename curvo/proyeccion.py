@@ -89,7 +89,7 @@ def _partes(met, p, bc, corte):
         d_eta[0] = xp.where(corte, p[0] - p[0, ::-1], d_eta[0])
 
     o_xi, o_eta = met.a_xi * d_xi, met.a_eta * d_eta
-    x_xi = met.b_xi * op.a_caras_xi(d_eta)
+    x_xi = met.b_xi * op.a_caras_xi(d_eta, op._per(bc["oeste"]))
     x_eta = met.b_eta * op.a_caras_eta(d_xi)
 
     if bc["oeste"] is None:
@@ -98,6 +98,10 @@ def _partes(met, p, bc, corte):
         o_xi[:, -1] = x_xi[:, -1] = 0.0
     if bc["norte"] is None:
         o_eta[-1] = x_eta[-1] = 0.0
+    elif hasattr(bc["norte"], "shape"):         # caras de gradiente nulo (NaN)
+        neu = xp.isnan(bc["norte"])
+        o_eta[-1] = xp.where(neu, 0.0, o_eta[-1])
+        x_eta[-1] = xp.where(neu, 0.0, x_eta[-1])
     if bc["sur"] is None:
         dentro = corte if corte is not None else xp.zeros(met.nx, bool)
         o_eta[0] = xp.where(dentro, o_eta[0], 0.0)
@@ -118,12 +122,92 @@ def flujos_de_presion(met, p, bc=None, corte=None):
     return o_xi + x_xi, o_eta + x_eta
 
 
+class PoissonDirecto:
+    """`D.G` de metrica completa (con cruzados) factorizado una vez con LU dispersa.
+
+    Para mallas donde la correccion diferida de los cruzados diverge: celdas de aspecto
+    ~1e3 con algo de oblicuidad dan |b|/a ~ 1e3 y el punto fijo explota (medido en la
+    franja corte-suelo de `malla_suelo`, p99 de |b|/a 2200; Anderson tampoco la salva).
+    La matriz se saca **sondeando** el propio `flujos_de_presion`, asi que es el operador
+    del solver por construccion. Las filas 0 y 1 (las que ven el corte por espejo) se
+    sondean celda a celda; el resto por colores 3x3. Se comprueba contra un vector al azar.
+    Fiat UL, 95k celdas: sondeo 1.8 s, LU 0.5 s, solve 18 ms en CPU.
+    """
+
+    def __init__(self, met, bc=None, corte=None, dtype=None):
+        """`met` en float64 (en float32 el sondeo no cuadra); `dtype` el de la salida."""
+        import scipy.sparse as sp
+        import scipy.sparse.linalg as spl
+        xp = met.xp
+        self.xp, self.met, self.bc, self.corte = xp, met, bc, corte
+        ny, nx = met.J.shape
+        self.forma = (ny, nx)
+        self.dtype = met.J.dtype if dtype is None else dtype
+        cero = xp.zeros((ny, nx), dtype=np.float64)
+        self.c = self._L(cero)
+
+        J_, I_ = np.indices((ny, nx))
+        grupos = [(J_ == j) & (I_ == i) for j in (0, 1) for i in range(nx)]
+        # Malla O: el 3x3 da la vuelta por la costura y, si nx no es multiplo de 3, pisa
+        # colores; las nx % 3 columnas sobrantes van celda a celda.
+        ultima = 3 * (nx // 3) if getattr(met, "periodico", False) else nx
+        grupos += [(J_ >= 2) & (J_ % 3 == a) & (I_ % 3 == b) & (I_ < ultima)
+                   for a in range(3) for b in range(3)]
+        grupos += [(J_ == j) & (I_ == i) for j in range(2, ny) for i in range(ultima, nx)]
+        ide = np.arange(ny * nx, dtype=np.float64).reshape(ny, nx) + 1.0
+        fil, col, val = [], [], []
+        for g in grupos:
+            y1 = _host(self._L(xp.asarray(g, dtype=np.float64)) - self.c).ravel()
+            y2 = _host(self._L(xp.asarray(np.where(g, ide, 0.0))) - self.c).ravel()
+            r = np.flatnonzero(y1 != 0)
+            fil.append(r)
+            col.append(np.rint(y2[r] / y1[r]).astype(np.int64) - 1)
+            val.append(y1[r])
+        n = ny * nx
+        self.A = sp.csc_matrix((np.concatenate(val), (np.concatenate(fil), np.concatenate(col))),
+                               shape=(n, n))
+        x = np.random.default_rng(0).standard_normal((ny, nx))
+        ref = _host(self._L(xp.asarray(x)) - self.c).ravel()
+        err = np.abs(self.A @ x.ravel() - ref).max() / np.abs(ref).max()
+        if err > 1e-10:
+            raise RuntimeError(f"sondeo del Poisson inconsistente ({err:.1e}): colores pisados")
+        self.lu = spl.splu(self.A, permc_spec="MMD_AT_PLUS_A")
+
+    def fijar_diagonal(self, k):
+        """Refactoriza `D.G - diag(k)`: fuente de masa implicita q(p + phi) = q - k_c phi
+        (con k = k_c/dt). La fuga lateral es rigida (a 4 mm entra 4 veces lo que pasa por
+        el hueco) y retrasada un paso revienta."""
+        import scipy.sparse as sp
+        import scipy.sparse.linalg as spl
+        self.lu = spl.splu((self.A - sp.diags(_host(k).astype(np.float64).ravel())).tocsc(),
+                           permc_spec="MMD_AT_PLUS_A")
+
+    def _L(self, p):
+        met = self.met
+        F = flujos_de_presion(met, p.astype(met.J.dtype), self.bc, self.corte)
+        return op.divergencia(*F).astype(np.float64)
+
+    def resolver(self, b):
+        """p con D.G(p) = b (b sin la parte afin de las condiciones de contorno)."""
+        x = self.lu.solve(_host(b - self.c).astype(np.float64).ravel())
+        return self.xp.asarray(x.reshape(self.forma))
+
+
+def _host(a):
+    return a.get() if hasattr(a, "get") else np.asarray(a)
+
+
 # ---------------------------------------------------------------------------
 # Proyeccion
 # ---------------------------------------------------------------------------
 def proyectar(met, m_xi, m_eta, dt=1.0, bc=None, corte=None, correcciones=2,
-              tol=None, ciclos=80, p=None, sis=None, fijos=None):
+              tol=None, ciclos=80, p=None, sis=None, fijos=None, directo=None,
+              fuente=None):
     """Hace solenoidales los flujos de cara. Devuelve `(m_xi, m_eta, p, info)`.
+
+    `fuente` (caudal por celda, ya integrado: q*J) deja div(m) = fuente en vez de 0:
+    sumideros y fuentes de masa (fuga lateral, disco actuador). Solo cambia el lado
+    derecho, ni la matriz ni su LU.
 
     `correcciones` son las iteraciones externas de los terminos cruzados; con 0
     la presion es la del laplaciano ortogonal y la divergencia residual es la de
@@ -142,13 +226,26 @@ def proyectar(met, m_xi, m_eta, dt=1.0, bc=None, corte=None, correcciones=2,
     `multigrid.resolver_pcg`). En regimen asentado la segunda correccion arranca
     ya convergida y su conteo es 0, o sea no se resuelve nada.
     """
+    if directo is not None:                 # `PoissonDirecto`: D.G(p) = div(m*)/dt, exacto
+        # Todo en float64: en float32 los flujos de presion de las celdas de aspecto 1e5
+        # cancelan mal y la divergencia queda en ~1 (ala invertida, medido 0.8 vs 5e-8).
+        tipo = m_xi.dtype
+        m_xi, m_eta = m_xi.astype(np.float64), m_eta.astype(np.float64)
+        d = op.divergencia(m_xi, m_eta)
+        if fuente is not None:
+            d = d - fuente.astype(np.float64)
+        p = directo.resolver(d / dt).astype(np.float64)
+        F_xi, F_eta = flujos_de_presion(directo.met, p, bc, corte)
+        return ((m_xi - dt * F_xi).astype(tipo), (m_eta - dt * F_eta).astype(tipo),
+                p.astype(tipo), {"vciclos": [0]})
     bcn = _bc(bc, met.xp)
     A, b_bc = sis if sis is not None else sistema_presion(met, bc, corte)
     if not hasattr(A, "_niveles"):          # se reutiliza si se reutiliza `sis`
         A._niveles = jerarquia(A)
     niveles = A._niveles
 
-    b0 = b_bc - op.divergencia(m_xi, m_eta) / dt
+    d = op.divergencia(m_xi, m_eta)
+    b0 = b_bc - (d if fuente is None else d - fuente) / dt
     p = met.xp.zeros_like(met.J) if p is None else p.copy()
     info, gastados = {}, []
     for q in range(correcciones + 1):
@@ -161,6 +258,25 @@ def proyectar(met, m_xi, m_eta, dt=1.0, bc=None, corte=None, correcciones=2,
 
     F_xi, F_eta = flujos_de_presion(met, p, bc, corte)
     return m_xi - dt * F_xi, m_eta - dt * F_eta, p, info
+
+
+def rhie_chow(met, m_xi, m_eta, p, gx, gy, dt, bc=None, corte=None):
+    """Cambia, en las caras interiores, el gradiente de `p` promediado de celda que
+    arrastran los flujos (Green-Gauss, ciego al par-impar) por el compacto de cara.
+
+    Sin esto el tablero de `p` no ve ningun flujo y `p += phi` lo acumula paso a paso
+    (memoria `tablero-en-p-acumulada`); con el Poisson directo crece sin freno.
+    """
+    xp = met.xp
+    gS_xi, gS_eta = flujos_de_velocidad(met, gx, gy, None, corte)
+    F_xi, F_eta = flujos_de_presion(met, p, bc, corte)
+    d_xi = dt * (gS_xi - F_xi)
+    d_eta = dt * (gS_eta - F_eta)
+    if not op._per(_bc(bc, xp)["oeste"]):       # en la malla O la costura es interior
+        d_xi[:, 0] = d_xi[:, -1] = 0.0
+    d_eta[-1] = 0.0
+    d_eta[0] = 0.0 if corte is None else xp.where(corte, d_eta[0], 0.0)
+    return m_xi + d_xi, m_eta + d_eta
 
 
 def corregir_velocidad(met, u, v, p, dt=1.0, bc=None, corte=None):
@@ -189,7 +305,13 @@ def flujos_de_velocidad(met, u, v, bc=None, corte=None):
     def borde(lado, cara_u, cara_v):
         if bc[lado] is None:
             return cara_u, cara_v
-        return bc[lado]
+        if op._per(bc[lado]):                   # costura de la malla O
+            return 0.5 * (u[:, 0] + u[:, -1]), 0.5 * (v[:, 0] + v[:, -1])
+        bu, bv = bc[lado]
+        if hasattr(bu, "shape"):                # NaN = gradiente nulo en esa cara
+            bu = xp.where(xp.isnan(bu), cara_u, bu)
+            bv = xp.where(xp.isnan(bv), cara_v, bv)
+        return bu, bv
 
     fu = xp.empty_like(met.Sx_xi)
     fv = xp.empty_like(met.Sx_xi)

@@ -16,7 +16,7 @@ import numpy as np
 
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_RESULTS = ROOT / "resultados_polares_curvo" / "NACA_0012_sharp"
+DEFAULT_RESULTS = ROOT / "archivo" / "resultados_polares_curvo" / "NACA_0012_sharp"
 DEFAULT_OUTPUT = DEFAULT_RESULTS / "graficas" / "comparacion_referencia_0_14.png"
 REFERENCE = """\
 alpha CL CD

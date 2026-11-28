@@ -1,6 +1,6 @@
 r"""Geometria del GA: genotipo compacto sobre un perfil base, y sus restricciones.
 
-El GA del cartesiano (`Sim_Cartesiano/scripts/RunGA.py`) mutaba las Y de los
+El GA del cartesiano (`archivo/Sim_Cartesiano/scripts/RunGA.py`) mutaba las Y de los
 puntos del .dat y luego reparaba: proyeccion a camber/espesor, mezcla de la
 nariz con el padre (`le_puntos_preservar`), recorte y redondeo de la punta,
 fallback "legacy". Dos fallos de fondo que esas reparaciones no tapaban:

@@ -2,7 +2,7 @@ r"""GA de perfiles sobre el solver curvilineo.
 
     PYTHONPATH=. .venv/bin/python -m ga.optimizador --base profiles/AG24 --alfa 4
 
-Lo que se conserva del GA del cartesiano (`Sim_Cartesiano/scripts/RunGA.py`):
+Lo que se conserva del GA del cartesiano (`archivo/Sim_Cartesiano/scripts/RunGA.py`):
 torneo, cruce BLX, elitismo, parada por estancamiento, tope de generaciones y
 de tiempo, centinela `STOP` y Ctrl+C con checkpoint atomico y reanudacion, y el
 registro JSONL de cada evaluacion. Lo que cambia:
@@ -21,6 +21,13 @@ registro JSONL de cada evaluacion. Lo que cambia:
   entrar en la poblacion: ningun hijo invalido llega a la GPU ni ocupa un hueco.
 - **cruce BLX-0.25** en vez de la mezcla contractiva [0.15, 0.85], que encoge
   la varianza de la poblacion en cada generacion.
+- **paralelo**: cada (individuo, alfa) es una tarea y va a la GPU con menos
+  simulaciones en vuelo; `por_gpu` procesos fijos por GPU durante toda la
+  campana. Medido (2026-11-17, malla de produccion): con MPS 4 por GPU dan
+  80 pasos/s entre las dos, sin MPS el optimo es 3 (65). Con menos tareas que
+  huecos cada una corre mas deprisa; con mas, la cola se vacia segun acaban.
+  Lo que no se recupera es la ultima tanda incompleta de cada generacion:
+  conviene `(poblacion - elites) * len(alfas)` multiplo de los huecos.
 """
 
 from __future__ import annotations
@@ -29,9 +36,12 @@ import argparse
 import copy
 import gc
 import json
+import multiprocessing as mp
 import os
 import signal
 import time
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from datetime import datetime
 
 import numpy as np
@@ -72,9 +82,14 @@ CONFIG = dict(
     malla={},                    # kwargs de malla.generar_c
     # morro relajado: r/t2 0.15 y t(0.05) 0.33 (ver runs/mutaciones_r015_t05_033)
     limites=dict(r_t2_min=0.15, t05_min=0.33),  # sobrescribe geometria.LIMITES
+    # reparto: indices por PCI_BUS_ID; por_gpu None -> 10 con MPS activo, 3 sin (v38)
+    gpus=[0, 1],
+    por_gpu=None,
 )
 
+MPS = "/run/user/%d/mps" % os.getuid()
 PARAR = False
+_PARAR_HUECO = None                  # mp.Event en los procesos de simulacion
 
 
 def _parar(*_):
@@ -218,7 +233,7 @@ def simular(X, Y, info, alfa, cfg):
             if cfg["max_segundos"] and time.time() - t0 > cfg["max_segundos"]:
                 motivo = "tope de reloj"
                 break
-            if PARAR:
+            if PARAR or (_PARAR_HUECO is not None and _PARAR_HUECO.is_set()):
                 return dict(fallo="interrumpida")
         r = parada.resumen()
         cl, cd = r.get("Cl", cl), r.get("Cd", cd)
@@ -234,23 +249,37 @@ def simular(X, Y, info, alfa, cfg):
         cp.get_default_memory_pool().free_all_blocks()
 
 
-def evaluar(base, ind, cfg, registro, gen=None):
-    if ind.malla is None:                       # reanudado desde checkpoint
+def _mallar(base, ind, cfg):
+    """Rehace la malla de un individuo reanudado; False (y fitness None) si ya no malla."""
+    if ind.malla is None:
         ok, X, Y, info, q = G.mallable(*base.contorno(ind.genes), **cfg["malla"])
         if not ok:
             ind.evaluado, ind.fitness = True, None
-            return
+            return False
         ind.malla = (X, Y, info)
-    X, Y, info = ind.malla
+    return True
+
+
+def _linea(alfa, fila):
+    return "alfa %4.1f  %s" % (alfa, "FALLO " + fila["fallo"] if "fallo" in fila else
+                               "Cl %.4f Cd %.5f L/D %.2f  t*=%.1f %s %.0fs" % (
+                                   fila["cl"], fila["cd"], fila["ld"], fila["t"],
+                                   fila["parada"], fila["segundos"]))
+
+
+def evaluar(base, ind, cfg, registro, gen=None):
+    if not _mallar(base, ind, cfg):
+        return
     for alfa in cfg["alfas"]:
-        fila = simular(X, Y, info, alfa, cfg)
+        fila = simular(*ind.malla, alfa, cfg)
         if fila.get("fallo") == "interrumpida":
             return                              # sin marcar: se rehace al reanudar
         ind.resultados["%.1f" % alfa] = fila
-        print("   alfa %4.1f  %s" % (alfa, "FALLO " + fila["fallo"] if "fallo" in fila else
-              "Cl %.4f Cd %.5f L/D %.2f  t*=%.1f %s %.0fs" % (
-                  fila["cl"], fila["cd"], fila["ld"], fila["t"], fila["parada"],
-                  fila["segundos"])), flush=True)
+        print("   " + _linea(alfa, fila), flush=True)
+    _cerrar(base, ind, cfg, registro, gen)
+
+
+def _cerrar(base, ind, cfg, registro, gen):
     lds = [f["ld"] for f in ind.resultados.values() if "ld" in f]
     ind.fitness = float(np.mean(lds)) if len(lds) == len(cfg["alfas"]) else None
     ind.evaluado = True
@@ -260,6 +289,73 @@ def evaluar(base, ind, cfg, registro, gen=None):
         f.write(json.dumps(dict(ind.a_dict(), gen=gen,
                                 perfil=np.column_stack([px, py]).round(7).tolist(),
                                 fecha=datetime.now().isoformat())) + "\n")
+
+
+def _iniciar_hueco(gpu, parar):
+    """En cada proceso de simulacion, antes de que cupy toque CUDA."""
+    global _PARAR_HUECO
+    os.environ["CUDA_VISIBLE_DEVICES"] = str(gpu)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)   # la parada llega por `parar`
+    _PARAR_HUECO = parar
+
+
+def _simular_en_hueco(X, Y, info, alfa, cfg):
+    return dict(simular(X, Y, info, alfa, cfg), gpu=int(os.environ["CUDA_VISIBLE_DEVICES"]))
+
+
+class Huecos:
+    """Un ProcessPoolExecutor por GPU; vive toda la campana (arrancar cupy cuesta segundos)."""
+
+    def __init__(self, cfg):
+        os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+        os.environ.setdefault("CUDA_MPS_PIPE_DIRECTORY", MPS)
+        self.mps = os.path.exists(os.path.join(os.environ["CUDA_MPS_PIPE_DIRECTORY"], "control"))
+        self.por_gpu = cfg["por_gpu"] or (10 if self.mps else 3)
+        ctx = mp.get_context("spawn")
+        self.parar = ctx.Event()
+        self.pools = {g: ProcessPoolExecutor(self.por_gpu, mp_context=ctx,
+                                             initializer=_iniciar_hueco,
+                                             initargs=(g, self.parar))
+                      for g in cfg["gpus"]}
+
+    def total(self):
+        return self.por_gpu * len(self.pools)
+
+    def cerrar(self):
+        for p in self.pools.values():
+            p.shutdown(cancel_futures=True)
+
+
+def evaluar_en_paralelo(base, pendientes, cfg, registro, gen, huecos):
+    """Todas las (individuo, alfa) pendientes, cada una a la GPU con menos en vuelo."""
+    pendientes = [i for i in pendientes if _mallar(base, i, cfg)]
+    for ind in pendientes:
+        ind.resultados = {}                     # restos de una parada: se rehacen todos
+    tareas = deque((ind, alfa) for ind in pendientes for alfa in cfg["alfas"])
+    numero = {id(ind): k + 1 for k, ind in enumerate(pendientes)}
+    carga = {g: 0 for g in huecos.pools}
+    en_vuelo = {}
+    # STOP: no se lanza nada mas y se espera a las que corren; Ctrl+C (PARAR) las corta
+    while (tareas and not parada_pedida(cfg)) or en_vuelo:
+        while tareas and not parada_pedida(cfg) and min(carga.values()) < huecos.por_gpu:
+            g = min(carga, key=carga.get)
+            ind, alfa = tareas.popleft()
+            en_vuelo[huecos.pools[g].submit(_simular_en_hueco, *ind.malla, alfa, cfg)] = (ind, alfa, g)
+            carga[g] += 1
+        hechos, _ = wait(en_vuelo, timeout=1.0, return_when=FIRST_COMPLETED)
+        if PARAR:
+            huecos.parar.set()
+        for f in hechos:
+            ind, alfa, g = en_vuelo.pop(f)
+            carga[g] -= 1
+            fila = f.result()
+            if fila.get("fallo") == "interrumpida":
+                continue                        # sin marcar: se rehace al reanudar
+            ind.resultados["%.1f" % alfa] = fila
+            print("  ind %d/%d gpu%d  %s" % (numero[id(ind)], len(pendientes), g,
+                                             _linea(alfa, fila)), flush=True)
+            if all("%.1f" % a in ind.resultados for a in cfg["alfas"]):
+                _cerrar(base, ind, cfg, registro, gen)
 
 
 # ----------------------------------------------------------------------------
@@ -322,6 +418,25 @@ def main(cfg=None):
     print("[ga] base %s: r_le %.4f  gap %.2e  I %.2e  A %.4f  -> %s" % (
         nombre, base.prop["r_le"], base.prop["gap"], base.prop["inercia"],
         base.prop["area"], cfg["salida"]), flush=True)
+    huecos = None
+    if len(cfg["gpus"]) * (cfg["por_gpu"] or 3) > 1:
+        huecos = Huecos(cfg)
+        por_gen = (cfg["poblacion"] - cfg["elites"]) * len(cfg["alfas"])
+        resto = por_gen % huecos.total()
+        print("[ga] paralelo: %d huecos (gpus %s x %d, MPS %s); %d sims por generacion%s" % (
+            huecos.total(), cfg["gpus"], huecos.por_gpu, "si" if huecos.mps else "no", por_gen,
+            " (ultima tanda con %d de %d huecos)" % (resto, huecos.total()) if resto else ""),
+            flush=True)
+    try:
+        return _bucle(cfg, base, pob, rng, mejor, historial, sin_mejora, gen0,
+                      ruta_estado, registro, descartes, huecos)
+    finally:
+        if huecos:
+            huecos.cerrar()
+
+
+def _bucle(cfg, base, pob, rng, mejor, historial, sin_mejora, gen0, ruta_estado,
+           registro, descartes, huecos):
     t_ini = time.time()
     for gen in range(gen0, cfg["generaciones"]):
         if cfg["tiempo_limite_s"] and time.time() - t_ini > cfg["tiempo_limite_s"]:
@@ -329,12 +444,16 @@ def main(cfg=None):
             break
         print("\n[ga] generacion %d/%d" % (gen + 1, cfg["generaciones"]), flush=True)
         t_gen = time.time()
-        for k, ind in enumerate(pob):
-            if parada_pedida(cfg):
-                break
-            if not ind.evaluado:
-                print("  ind %d/%d" % (k + 1, len(pob)), flush=True)
-                evaluar(base, ind, cfg, registro, gen)
+        if huecos:
+            evaluar_en_paralelo(base, [i for i in pob if not i.evaluado], cfg, registro,
+                                gen, huecos)
+        else:
+            for k, ind in enumerate(pob):
+                if parada_pedida(cfg):
+                    break
+                if not ind.evaluado:
+                    print("  ind %d/%d" % (k + 1, len(pob)), flush=True)
+                    evaluar(base, ind, cfg, registro, gen)
         if parada_pedida(cfg):
             guardar_estado(ruta_estado, cfg, gen, pob, mejor, historial, sin_mejora)
             print("[ga] guardado; relanzar el mismo comando para seguir", flush=True)
@@ -379,6 +498,8 @@ if __name__ == "__main__":
     p.add_argument("--max-segundos", type=float, default=None)
     p.add_argument("--salida", default=None)
     p.add_argument("--semilla", type=int, default=0)
+    p.add_argument("--gpus", type=int, nargs="+", default=CONFIG["gpus"])
+    p.add_argument("--por-gpu", type=int, default=None, help="None: 4 con MPS, 3 sin")
     p.add_argument("--config", help="JSON con claves de CONFIG; sustituye a las demas opciones")
     a = p.parse_args()
     if a.config:
@@ -386,4 +507,4 @@ if __name__ == "__main__":
         raise SystemExit
     main(dict(base=a.base, alfas=a.alfa, poblacion=a.poblacion, generaciones=a.generaciones,
               t_final=a.t_final, max_segundos=a.max_segundos, salida=a.salida,
-              semilla=a.semilla))
+              semilla=a.semilla, gpus=a.gpus, por_gpu=a.por_gpu))

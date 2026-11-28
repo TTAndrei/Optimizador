@@ -490,3 +490,21 @@ def test_el_multigrid_aguanta_la_malla_c(malla_c, u0):
     _, info = mg.resolver(sis, tol=1e-11, ciclos=40)
     assert info["residuos"][-1] <= 1e-11, info["residuos"][-1]
     assert info["ciclos"] <= 15
+
+
+def test_con_cfl_grande_la_correccion_convectiva_se_apaga():
+    """`fuente_diferida(dt=...)`: con CFL >> 1 el TVD explicito no acota y se apaga.
+
+    Sin difusion, lo que queda es solo la correccion convectiva: con CFL 0.5 no se
+    toca, con CFL 1e6 cae como 1/CFL. Es lo que mantiene acotada `nu_tilde` en las
+    celdas de estela de 1e-8 c a Re 1e9.
+    """
+    met = cuadrado(32)
+    m_xi, m_eta = cv.flujos_de_campo(met, lambda x, y: (np.ones_like(x), 0.5 * np.ones_like(x)))
+    phi = np.sin(3 * met.xc) * np.cos(2 * met.yc)
+    bc = dict(oeste=0.0, sur=0.0, este=None, norte=None)
+    libre = cv.fuente_diferida(met, phi, m_xi, m_eta, 0.0, bc)
+    h = 1.0 / met.nx
+    assert np.allclose(cv.fuente_diferida(met, phi, m_xi, m_eta, 0.0, bc, dt=0.5 * h), libre)
+    grande = cv.fuente_diferida(met, phi, m_xi, m_eta, 0.0, bc, dt=1e6 * h)
+    assert np.abs(grande).max() < 1e-5 * np.abs(libre).max()

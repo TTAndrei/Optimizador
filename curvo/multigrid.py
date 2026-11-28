@@ -154,12 +154,21 @@ def _thomas(sub, dia, sup, rhs):
 # la recursion va indexado `k*L + t` para que los hilos consecutivos escriban
 # posiciones consecutivas.
 _FUENTE = r"""
+// Lote de planos (3D extruido): `blockIdx.y` es el plano y cada kernel desplaza sus
+// punteros a el. En los gemelos el segundo campo esta a `gridDim.y*ny*nx`: el
+// layout es (2, nb, ny, nx). Con un plano la aritmetica es la del 2D.
+#define PL ((long long)blockIdx.y)
+// Vecino en xi con vuelta: en la malla O la celda 0 y la nx-1 son vecinas por la
+// costura. En la C aW[:,0] y aE[:,nx-1] son cero y el termino suma +0.
+#define OW ((i) > 0 ? o - 1 : o + nx - 1)
+#define OE ((i) < nx - 1 ? o + 1 : o - nx + 1)
 extern "C" __global__
 void zebra_eta({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
                const {T}* aS, const {T}* aN, const {T}* b,
                const int* cols, {T}* cp, {T}* dp,
                const int L, const int ny, const int nx)
 {
+    { const long long B = PL * ny * nx; phi += B; b += B; aP += B; aW += B; aE += B; aS += B; aN += B; cp += PL * ny * L; dp += PL * ny * L; }
     int t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= L) return;
     int i = cols[t];
@@ -168,8 +177,8 @@ void zebra_eta({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
     for (int k = 0; k < ny; ++k) {
         int o = k * nx + i;
         {T} r = b[o];
-        if (i > 0)      r += aW[o] * phi[o - 1];
-        if (i < nx - 1) r += aE[o] * phi[o + 1];
+        r += aW[o] * phi[OW];
+        r += aE[o] * phi[OE];
         {T} den = aP[o] + aS[o] * c;
         c = -aN[o] / den;
         d = (r + aS[o] * d) / den;
@@ -189,6 +198,7 @@ void zebra_eta_par({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
                    const int* cols, {T}* cp, {T}* dp,
                    const int L, const int ny, const int nx)
 {
+    { const long long B = PL * ny * nx; phi += B; b += B; aP += B; aW += B; aE += B; aS += B; aN += B; aC += PL * nx; cp += PL * 2 * ny * L; dp += PL * 2 * ny * L; }
     int t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= L) return;
     int ia = cols[t];
@@ -209,8 +219,8 @@ void zebra_eta_par({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
             sup = -aN[o];
         }
         {T} r = b[o];
-        if (i > 0)      r += aW[o] * phi[o - 1];
-        if (i < nx - 1) r += aE[o] * phi[o + 1];
+        r += aW[o] * phi[OW];
+        r += aE[o] * phi[OE];
         {T} den = aP[o] - sub * c;
         c = sup / den;
         d = (r - sub * d) / den;
@@ -232,6 +242,7 @@ void zebra_xi({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
               const int* filas, {T}* cp, {T}* dp,
               const int L, const int ny, const int nx, const int hay_corte)
 {
+    { const long long B = PL * ny * nx; phi += B; b += B; aP += B; aW += B; aE += B; aS += B; aN += B; aC += PL * nx; cp += PL * nx * L; dp += PL * nx * L; }
     int t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= L) return;
     int f = filas[t];
@@ -243,6 +254,8 @@ void zebra_xi({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
         if (f > 0)      r += aS[o] * phi[o - nx];
         if (f < ny - 1) r += aN[o] * phi[o + nx];
         if (hay_corte && f == 0) r += aC[k] * phi[nx - 1 - k];
+        if (k == 0)      r += aW[o] * phi[o + nx - 1];   // costura, retrasada
+        if (k == nx - 1) r += aE[o] * phi[o - nx + 1];
         {T} den = aP[o] + aW[o] * c;
         c = -aE[o] / den;
         d = (r + aW[o] * d) / den;
@@ -337,6 +350,7 @@ void zebra_xi_pcr({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
                   const int* filas, const int ny, const int nx,
                   const int hay_corte)
 {
+    { const long long B = PL * ny * nx; phi += B; b += B; aP += B; aW += B; aE += B; aS += B; aN += B; aC += PL * nx; }
     extern __shared__ char bruto[];
     {T}* sa = ({T}*)bruto;
     {T}* sb = sa + nx;  {T}* sc = sb + nx;  {T}* sd = sc + nx;
@@ -354,7 +368,10 @@ void zebra_xi_pcr({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
         if (f > 0)      r += aS[o] * phi[o - nx];
         if (f < ny - 1) r += aN[o] * phi[o + nx];
         if (hay_corte && f == 0) r += aC[i] * phi[nx - 1 - i];
-        sa[i] = -aW[o];  sb[i] = aP[o];  sc[i] = -aE[o];  sd[i] = r;
+        if (i == 0)      r += aW[o] * phi[o + nx - 1];   // costura, retrasada
+        if (i == nx - 1) r += aE[o] * phi[o - nx + 1];
+        sa[i] = (i > 0) ? -aW[o] : ({T})0;  sb[i] = aP[o];
+        sc[i] = (i < nx - 1) ? -aE[o] : ({T})0;  sd[i] = r;
     }
     __syncthreads();
     pcr1(sa, sb, sc, sd, ta, tb, tc, td, nx, i);
@@ -368,6 +385,7 @@ void zebra_eta_pcr({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
                    const {T}* aS, const {T}* aN, const {T}* b,
                    const int* cols, const int ny, const int nx)
 {
+    { const long long B = PL * ny * nx; phi += B; b += B; aP += B; aW += B; aE += B; aS += B; aN += B; }
     extern __shared__ char bruto[];
     {T}* sa = ({T}*)bruto;
     {T}* sb = sa + ny;  {T}* sc = sb + ny;  {T}* sd = sc + ny;
@@ -379,8 +397,8 @@ void zebra_eta_pcr({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
     if (k < ny) {
         int o = k * nx + i;
         {T} r = b[o];
-        if (i > 0)      r += aW[o] * phi[o - 1];
-        if (i < nx - 1) r += aE[o] * phi[o + 1];
+        r += aW[o] * phi[OW];
+        r += aE[o] * phi[OE];
         sa[k] = -aS[o];  sb[k] = aP[o];  sc[k] = -aN[o];  sd[k] = r;
     }
     __syncthreads();
@@ -398,6 +416,7 @@ void zebra_eta_par_pcr({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
                        const {T}* b, const int* cols,
                        const int ny, const int nx)
 {
+    { const long long B = PL * ny * nx; phi += B; b += B; aP += B; aW += B; aE += B; aS += B; aN += B; aC += PL * nx; }
     extern __shared__ char bruto[];
     int n = 2 * ny;
     {T}* sa = ({T}*)bruto;
@@ -422,8 +441,8 @@ void zebra_eta_par_pcr({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
             sup = -aN[o];
         }
         {T} r = b[o];
-        if (i > 0)      r += aW[o] * phi[o - 1];
-        if (i < nx - 1) r += aE[o] * phi[o + 1];
+        r += aW[o] * phi[OW];
+        r += aE[o] * phi[OE];
         sa[k] = sub;  sb[k] = aP[o];  sc[k] = sup;  sd[k] = r;
     }
     __syncthreads();
@@ -438,6 +457,7 @@ void zebra_eta_pcr2({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
                     const {T}* aS, const {T}* aN, const {T}* b,
                     const int* cols, const int ny, const int nx)
 {
+    { const long long B = PL * ny * nx; phi += B; b += B; aP += B; aW += B; aE += B; aS += B; aN += B; }
     extern __shared__ char bruto[];
     {T}* sa = ({T}*)bruto;
     {T}* sb = sa + ny;   {T}* sc = sb + ny;
@@ -448,12 +468,12 @@ void zebra_eta_pcr2({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
 
     int k = threadIdx.x;
     int i = cols[blockIdx.x];
-    int N = ny * nx;
+    int N = gridDim.y * ny * nx;
     if (k < ny) {
         int o = k * nx + i;
         {T} r0 = b[o], r1 = b[N + o];
-        if (i > 0)      { r0 += aW[o] * phi[o - 1];      r1 += aW[o] * phi[N + o - 1]; }
-        if (i < nx - 1) { r0 += aE[o] * phi[o + 1];      r1 += aE[o] * phi[N + o + 1]; }
+        { r0 += aW[o] * phi[OW];      r1 += aW[o] * phi[N + OW]; }
+        { r0 += aE[o] * phi[OE];      r1 += aE[o] * phi[N + OE]; }
         sa[k] = -aS[o];  sb[k] = aP[o];  sc[k] = -aN[o];
         sd0[k] = r0;     sd1[k] = r1;
     }
@@ -472,6 +492,7 @@ void zebra_eta_par_pcr2({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
                         const {T}* b, const int* cols,
                         const int ny, const int nx)
 {
+    { const long long B = PL * ny * nx; phi += B; b += B; aP += B; aW += B; aE += B; aS += B; aN += B; aC += PL * nx; }
     extern __shared__ char bruto[];
     int n = 2 * ny;
     {T}* sa = ({T}*)bruto;
@@ -484,7 +505,7 @@ void zebra_eta_par_pcr2({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
     int k = threadIdx.x;
     int ia = cols[blockIdx.x];
     int ib = nx - 1 - ia;
-    int N = ny * nx;
+    int N = gridDim.y * ny * nx;
     int fila = 0, i = 0, o = 0;
     if (k < n) {
         fila = (k < ny) ? (ny - 1 - k) : (k - ny);
@@ -499,8 +520,8 @@ void zebra_eta_par_pcr2({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
             sup = -aN[o];
         }
         {T} r0 = b[o], r1 = b[N + o];
-        if (i > 0)      { r0 += aW[o] * phi[o - 1];  r1 += aW[o] * phi[N + o - 1]; }
-        if (i < nx - 1) { r0 += aE[o] * phi[o + 1];  r1 += aE[o] * phi[N + o + 1]; }
+        { r0 += aW[o] * phi[OW];  r1 += aW[o] * phi[N + OW]; }
+        { r0 += aE[o] * phi[OE];  r1 += aE[o] * phi[N + OE]; }
         sa[k] = sub;  sb[k] = aP[o];  sc[k] = sup;  sd0[k] = r0;  sd1[k] = r1;
     }
     __syncthreads();
@@ -529,10 +550,11 @@ void zebra_eta2({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
                 const int* cols, {T}* cp, {T}* dp,
                 const int L, const int ny, const int nx)
 {
+    { const long long B = PL * ny * nx; phi += B; b += B; aP += B; aW += B; aE += B; aS += B; aN += B; cp += PL * ny * L; dp += PL * 2 * ny * L; }
     int t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= L) return;
     int i = cols[t];
-    int N = ny * nx;
+    int N = gridDim.y * ny * nx;
 
     {T} c = 0, d0 = 0, d1 = 0;
     for (int k = 0; k < ny; ++k) {
@@ -540,8 +562,8 @@ void zebra_eta2({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
         {T} aSo = aS[o], aWo = aW[o], aEo = aE[o];
         {T} inv = ({T})1 / (aP[o] + aSo * c);
         {T} r0 = b[o], r1 = b[N + o];
-        if (i > 0)      { r0 += aWo * phi[o - 1];  r1 += aWo * phi[N + o - 1]; }
-        if (i < nx - 1) { r0 += aEo * phi[o + 1];  r1 += aEo * phi[N + o + 1]; }
+        { r0 += aWo * phi[OW];  r1 += aWo * phi[N + OW]; }
+        { r0 += aEo * phi[OE];  r1 += aEo * phi[N + OE]; }
         d0 = (r0 + aSo * d0) * inv;
         d1 = (r1 + aSo * d1) * inv;
         c = -aN[o] * inv;
@@ -567,12 +589,13 @@ void zebra_eta_par2({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
                     const int* cols, {T}* cp, {T}* dp,
                     const int L, const int ny, const int nx)
 {
+    { const long long B = PL * ny * nx; phi += B; b += B; aP += B; aW += B; aE += B; aS += B; aN += B; aC += PL * nx; cp += PL * 2 * ny * L; dp += PL * 4 * ny * L; }
     int t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= L) return;
     int ia = cols[t];
     int ib = nx - 1 - ia;
     int n = 2 * ny;
-    int N = ny * nx;
+    int N = gridDim.y * ny * nx;
 
     {T} c = 0, d0 = 0, d1 = 0;
     for (int k = 0; k < n; ++k) {
@@ -590,8 +613,8 @@ void zebra_eta_par2({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
         {T} aWo = aW[o], aEo = aE[o];
         {T} inv = ({T})1 / (aP[o] - sub * c);
         {T} r0 = b[o], r1 = b[N + o];
-        if (i > 0)      { r0 += aWo * phi[o - 1];  r1 += aWo * phi[N + o - 1]; }
-        if (i < nx - 1) { r0 += aEo * phi[o + 1];  r1 += aEo * phi[N + o + 1]; }
+        { r0 += aWo * phi[OW];  r1 += aWo * phi[N + OW]; }
+        { r0 += aEo * phi[OE];  r1 += aEo * phi[N + OE]; }
         d0 = (r0 - sub * d0) * inv;
         d1 = (r1 - sub * d1) * inv;
         c = sup * inv;
@@ -619,10 +642,11 @@ void zebra_xi2({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
                const int* filas, {T}* cp, {T}* dp,
                const int L, const int ny, const int nx, const int hay_corte)
 {
+    { const long long B = PL * ny * nx; phi += B; b += B; aP += B; aW += B; aE += B; aS += B; aN += B; aC += PL * nx; cp += PL * nx * L; dp += PL * 2 * nx * L; }
     int t = blockIdx.x * blockDim.x + threadIdx.x;
     if (t >= L) return;
     int f = filas[t];
-    int N = ny * nx;
+    int N = gridDim.y * ny * nx;
 
     {T} c = 0, d0 = 0, d1 = 0;
     for (int k = 0; k < nx; ++k) {
@@ -637,6 +661,8 @@ void zebra_xi2({T}* phi, const {T}* aP, const {T}* aW, const {T}* aE,
             r0 += aCk * phi[nx - 1 - k];
             r1 += aCk * phi[N + nx - 1 - k];
         }
+        if (k == 0)      { r0 += aWo * phi[o + nx - 1];  r1 += aWo * phi[N + o + nx - 1]; }
+        if (k == nx - 1) { {T} e = aE[o]; r0 += e * phi[o - nx + 1];  r1 += e * phi[N + o - nx + 1]; }
         d0 = (r0 + aWo * d0) * inv;
         d1 = (r1 + aWo * d1) * inv;
         c = -aE[o] * inv;
@@ -661,15 +687,16 @@ void aplicar2({T}* r, const {T}* phi, const {T}* aP, const {T}* aW, const {T}* a
               const {T}* aS, const {T}* aN, const {T}* aC, const {T}* b,
               const int ny, const int nx, const int hay_corte, const int residuo)
 {
+    { const long long B = PL * ny * nx; r += B; phi += B; b += B; aP += B; aW += B; aE += B; aS += B; aN += B; aC += PL * nx; }
     int o = blockIdx.x * blockDim.x + threadIdx.x;
-    int N = ny * nx;
-    if (o >= N) return;
+    int N = gridDim.y * ny * nx;
+    if (o >= ny * nx) return;
     int i = o % nx;
     int j = o / nx;
     {T} aPo = aP[o];
     {T} v0 = aPo * phi[o], v1 = aPo * phi[N + o];
-    if (i > 0)      { {T} a = aW[o]; v0 -= a * phi[o - 1];  v1 -= a * phi[N + o - 1]; }
-    if (i < nx - 1) { {T} a = aE[o]; v0 -= a * phi[o + 1];  v1 -= a * phi[N + o + 1]; }
+    { {T} a = aW[o]; v0 -= a * phi[OW];  v1 -= a * phi[N + OW]; }
+    { {T} a = aE[o]; v0 -= a * phi[OE];  v1 -= a * phi[N + OE]; }
     if (j > 0)      { {T} a = aS[o]; v0 -= a * phi[o - nx]; v1 -= a * phi[N + o - nx]; }
     if (j < ny - 1) { {T} a = aN[o]; v0 -= a * phi[o + nx]; v1 -= a * phi[N + o + nx]; }
     if (hay_corte && j == 0) {
@@ -686,12 +713,14 @@ void restringir2({T}* rc, const {T}* r,
                  const int* jini, const int* jfin, const int* iini, const int* ifin,
                  const int ncy, const int ncx, const int ny, const int nx)
 {
+    rc += PL * ncy * ncx; r += PL * ny * nx;
     int o = blockIdx.x * blockDim.x + threadIdx.x;
     int Nc = ncy * ncx;
     if (o >= Nc) return;
     int I = o % ncx;
     int J = o / ncx;
-    int N = ny * nx;
+    int N = gridDim.y * ny * nx;
+    int Ncl = gridDim.y * Nc;
     {T} s0 = 0, s1 = 0;
     for (int j = jini[J]; j <= jfin[J]; ++j)
         for (int i = iini[I]; i <= ifin[I]; ++i) {
@@ -699,7 +728,7 @@ void restringir2({T}* rc, const {T}* r,
             s1 += r[N + j * nx + i];
         }
     rc[o] = s0;
-    rc[Nc + o] = s1;
+    rc[Ncl + o] = s1;
 }
 
 extern "C" __global__
@@ -707,8 +736,12 @@ void engrosar({T}* aPc, {T}* aWc, {T}* aEc, {T}* aSc, {T}* aNc, {T}* aCc,
               const {T}* aP, const {T}* aW, const {T}* aE, const {T}* aS,
               const {T}* aN, const {T}* aC,
               const int* jini, const int* jfin, const int* iini, const int* ifin,
-              const int ncy, const int ncx, const int nx, const int hay_corte)
+              const int ncy, const int ncx, const int nx, const int hay_corte,
+              const int nyf)
 {
+    { const long long Bc = PL * ncy * ncx, Bf = PL * (long long)nyf * nx;
+      aPc += Bc; aWc += Bc; aEc += Bc; aSc += Bc; aNc += Bc; aCc += PL * ncx;
+      aP += Bf; aW += Bf; aE += Bf; aS += Bf; aN += Bf; aC += PL * nx; }
     int o = blockIdx.x * blockDim.x + threadIdx.x;
     if (o >= ncy * ncx) return;
     int I = o % ncx;
@@ -745,8 +778,9 @@ void engrosar({T}* aPc, {T}* aWc, {T}* aEc, {T}* aSc, {T}* aNc, {T}* aCc,
 extern "C" __global__
 void restringir({T}* rc, const {T}* r,
                 const int* jini, const int* jfin, const int* iini, const int* ifin,
-                const int ncy, const int ncx, const int nx)
+                const int ncy, const int ncx, const int nx, const int nyf)
 {
+    rc += PL * ncy * ncx; r += PL * (long long)nyf * nx;
     int o = blockIdx.x * blockDim.x + threadIdx.x;
     if (o >= ncy * ncx) return;
     int I = o % ncx;
@@ -760,8 +794,10 @@ void restringir({T}* rc, const {T}* r,
 
 extern "C" __global__
 void prolongar({T}* phi, const {T}* e, const int* kj, const int* ki,
-               const {T}* peso, const int ny, const int nx, const int ncx)
+               const {T}* peso, const int ny, const int nx, const int ncx,
+               const int ncy)
 {
+    phi += PL * ny * nx; e += PL * (long long)ncy * ncx;
     int o = blockIdx.x * blockDim.x + threadIdx.x;
     if (o >= ny * nx) return;
     phi[o] += peso[0] * e[kj[o / nx] * ncx + ki[o % nx]];
@@ -772,13 +808,14 @@ void aplicar({T}* r, const {T}* phi, const {T}* aP, const {T}* aW, const {T}* aE
              const {T}* aS, const {T}* aN, const {T}* aC, const {T}* b,
              const int ny, const int nx, const int hay_corte, const int residuo)
 {
+    { const long long B = PL * ny * nx; r += B; phi += B; b += B; aP += B; aW += B; aE += B; aS += B; aN += B; aC += PL * nx; }
     int o = blockIdx.x * blockDim.x + threadIdx.x;
     if (o >= ny * nx) return;
     int i = o % nx;
     int j = o / nx;
     {T} v = aP[o] * phi[o];
-    if (i > 0)      v -= aW[o] * phi[o - 1];
-    if (i < nx - 1) v -= aE[o] * phi[o + 1];
+    v -= aW[o] * phi[OW];
+    v -= aE[o] * phi[OE];
     if (j > 0)      v -= aS[o] * phi[o - nx];
     if (j < ny - 1) v -= aN[o] * phi[o + nx];
     if (hay_corte && j == 0) v -= aC[i] * phi[nx - 1 - i];
@@ -807,8 +844,8 @@ _HILOS = 64
 PCR_MINIMO = 64
 
 
-def _rejilla(n):
-    return ((n + _HILOS - 1) // _HILOS,), (_HILOS,)
+def _rejilla(n, nb=1):
+    return ((n + _HILOS - 1) // _HILOS, nb), (_HILOS,)
 
 
 def _pcr(n):
@@ -826,15 +863,23 @@ class Sistema:
 
     Formas: todo `(ny, nx)` salvo `aC`, que es `(nx,)` y solo actua en `j=0`.
     Los coeficientes de vecino valen cero donde no hay vecino.
+
+    **Lote** (3D extruido, solo GPU): `(nb, ny, nx)` y `aC` `(nb, nx)` son `nb` sistemas
+    independientes con la misma topologia (mismas columnas de corte), resueltos en los
+    mismos lanzamientos (`blockIdx.y` = plano). Dos campos: `(2, nb, ny, nx)`.
     """
 
     def __init__(self, aP, aW, aE, aS, aN, b, aC=None, activo=None, xi=True):
         self.aP, self.aW, self.aE, self.aS, self.aN, self.b = aP, aW, aE, aS, aN, b
         self.aC = aC
         self.xi = xi
-        self.ny, self.nx = aP.shape
+        self.ny, self.nx = aP.shape[-2:]
+        self.nb = aP.shape[0] if aP.ndim == 3 else 1
         self.xp = xp_de(aP)
         self.gpu = self.xp is not np
+        if self.nb > 1 and not self.gpu:
+            # shortcut: el lote solo existe en los kernels; en CPU haria falta un bucle por plano
+            raise ValueError("Sistema en lote: solo en GPU")
         self._indices(activo)
         if self.gpu:
             mod = _modulo(aP.dtype)
@@ -851,7 +896,7 @@ class Sistema:
             self._k_par2 = mod.get_function("zebra_eta_par2")
             self._k_xi2 = mod.get_function("zebra_xi2")
             self._k_apl2 = mod.get_function("aplicar2")
-            self._cero = self.xp.zeros(self.nx, dtype=aP.dtype)
+            self._cero = self.xp.zeros(self.nb * self.nx, dtype=aP.dtype)
             self._rasca = {}
             # Argumentos constantes del lanzamiento, ya convertidos. Construir
             # los `np.int32` y calcular bloques y memoria compartida en cada
@@ -869,6 +914,18 @@ class Sistema:
                              8 * n2 * octetos, 10 * n2 * octetos)
             self._pcr_xi = (_pcr(self.nx), (_bloque(self.nx),),
                             8 * self.nx * octetos, 10 * self.nx * octetos)
+
+    def actualizar(self, aP, aW, aE, aS, aN, aC=None):
+        """Coeficientes nuevos con la **misma topologia**: sin recalcular indices ni kernels.
+
+        Construir un `Sistema` sube ~6 arrays de indices al dispositivo, y su jerarquia ~110: el
+        momento, SA, gamma y Re_theta se rehacian cada paso. La jerarquia colgada en `_niveles`
+        queda vieja hasta `refrescar`.
+        """
+        self.aP, self.aW, self.aE, self.aS, self.aN, self.aC = aP, aW, aE, aS, aN, aC
+        if self.gpu:
+            self._aC_o_cero = self._cero if aC is None else aC
+        self._sucio = True
 
     def _indices(self, activo=None):
         """Indices de los barridos cebra, precalculados.
@@ -893,6 +950,7 @@ class Sistema:
             activo = np.zeros(self.nx, bool)
         else:
             activo = (np.asarray(self.aC.get() if xp is not np else self.aC) != 0.0)
+            activo = activo.reshape(-1, self.nx).any(axis=0)   # lote: misma topologia
         activo = activo & (espejo != i)
         self._activo = activo
         baja = activo & (i < espejo)
@@ -905,8 +963,8 @@ class Sistema:
         self._fil = [xp.asarray(np.arange(k, self.ny, 2), dtype=tipo) for k in (0, 1)]
         # Rejillas de "un bloque por linea" (columnas sueltas, pares del corte y
         # filas), una por paridad.
-        self._rej = [((self._col[k].size,), (self._par[k].size,),
-                      (self._fil[k].size,)) for k in (0, 1)]
+        self._rej = [((self._col[k].size, self.nb), (self._par[k].size, self.nb),
+                      (self._fil[k].size, self.nb)) for k in (0, 1)]
 
     def _scratch(self, n, L, nc=1):
         """`(cp, dp)` de la recursion. `cp` es comun a los campos, `dp` no.
@@ -918,16 +976,16 @@ class Sistema:
         clave = (n, int(L), nc)
         if clave not in self._rasca:
             tipo = self.aP.dtype
-            self._rasca[clave] = (self.xp.empty((n, int(L)), dtype=tipo),
-                                  self.xp.empty((n, int(L), nc), dtype=tipo))
+            self._rasca[clave] = (self.xp.empty((self.nb, n, int(L)), dtype=tipo),
+                                  self.xp.empty((self.nb, n, int(L), nc), dtype=tipo))
         return self._rasca[clave]
 
     def aplicar(self, phi, b=None, residuo=False):
         if self.gpu:
             r = self.xp.empty_like(phi)
             n = self.ny * self.nx
-            kern = self._k_apl2 if phi.ndim == 3 else self._k_apl
-            kern(*_rejilla(n), (
+            kern = self._k_apl2 if phi.ndim > self.aP.ndim else self._k_apl
+            kern(*_rejilla(n, self.nb), (
                 r, phi, self.aP, self.aW, self.aE, self.aS, self.aN,
                 self._cero if self.aC is None else self.aC,
                 self._cero if b is None else b,
@@ -939,6 +997,8 @@ class Sistema:
         r = self.aP * phi
         r[:, 1:] -= self.aW[:, 1:] * phi[:, :-1]
         r[:, :-1] -= self.aE[:, :-1] * phi[:, 1:]
+        r[:, 0] -= self.aW[:, 0] * phi[:, -1]           # costura (0 en la C)
+        r[:, -1] -= self.aE[:, -1] * phi[:, 0]
         r[1:, :] -= self.aS[1:, :] * phi[:-1, :]
         r[:-1, :] -= self.aN[:-1, :] * phi[1:, :]
         if self.aC is not None:
@@ -960,6 +1020,8 @@ class Sistema:
         t = self.xp.zeros_like(phi)
         t[:, 1:] += self.aW[:, 1:] * phi[:, :-1]
         t[:, :-1] += self.aE[:, :-1] * phi[:, 1:]
+        t[:, 0] += self.aW[:, 0] * phi[:, -1]           # costura (0 en la C)
+        t[:, -1] += self.aE[:, -1] * phi[:, 0]
         return t
 
     def _retrasado_eta(self, phi):
@@ -985,7 +1047,7 @@ class Sistema:
         """
         xp = self.xp
         if self.gpu:
-            nc = phi.shape[0] if phi.ndim == 3 else 1
+            nc = phi.shape[0] if phi.ndim > self.aP.ndim else 1
             c = self._col[paridad]
             if c.size:
                 usa_pcr, bloque, sh1, sh2 = self._pcr_eta
@@ -997,7 +1059,7 @@ class Sistema:
                         shared_mem=sh2 if nc == 2 else sh1)
                 else:
                     cp_, dp = self._scratch(self.ny, c.size, nc)
-                    (self._k_eta2 if nc == 2 else self._k_eta)(*_rejilla(c.size), (
+                    (self._k_eta2 if nc == 2 else self._k_eta)(*_rejilla(c.size, self.nb), (
                         phi, self.aP, self.aW, self.aE, self.aS, self.aN, self.b,
                         c, cp_, dp, np.int32(c.size), self._i_ny, self._i_nx))
             a = self._par[paridad]
@@ -1011,7 +1073,7 @@ class Sistema:
                         shared_mem=sh2 if nc == 2 else sh1)
                 else:
                     cp_, dp = self._scratch(2 * self.ny, a.size, nc)
-                    (self._k_par2 if nc == 2 else self._k_par)(*_rejilla(a.size), (
+                    (self._k_par2 if nc == 2 else self._k_par)(*_rejilla(a.size, self.nb), (
                         phi, self.aP, self.aW, self.aE, self.aS, self.aN,
                         self.aC, self.b, a, cp_, dp, np.int32(a.size),
                         self._i_ny, self._i_nx))
@@ -1057,7 +1119,7 @@ class Sistema:
         if f.size == 0:
             return
         if self.gpu:
-            nc = phi.shape[0] if phi.ndim == 3 else 1
+            nc = phi.shape[0] if phi.ndim > self.aP.ndim else 1
             usa_pcr, bloque, sh1, _ = self._pcr_xi
             if nc == 1 and usa_pcr:
                 # Un bloque por linea, un hilo por incognita. La memoria
@@ -1068,7 +1130,7 @@ class Sistema:
                     self._i_corte), shared_mem=sh1)
                 return
             cp_, dp = self._scratch(self.nx, f.size, nc)
-            (self._k_xi2 if nc == 2 else self._k_xi)(*_rejilla(f.size), (
+            (self._k_xi2 if nc == 2 else self._k_xi)(*_rejilla(f.size, self.nb), (
                 phi, self.aP, self.aW, self.aE, self.aS, self.aN,
                 self._aC_o_cero, self.b, f, cp_, dp, np.int32(f.size),
                 self._i_ny, self._i_nx, self._i_corte))
@@ -1080,7 +1142,10 @@ class Sistema:
                 self._lineas_xi(x, paridad)
             self.b = b_todo
             return
-        d = (self.b + self._retrasado_eta(phi))[f, :].T
+        d = self.b + self._retrasado_eta(phi)
+        d[:, 0] += self.aW[:, 0] * phi[:, -1]           # costura, retrasada
+        d[:, -1] += self.aE[:, -1] * phi[:, 0]
+        d = d[f, :].T
         phi[f, :] = _thomas(-self.aW[f, :].T, self.aP[f, :].T,
                             -self.aE[f, :].T, d).T
 
@@ -1161,17 +1226,26 @@ def _sumar(xp, idx, valores, forma):
                            valores.dtype, copy=False)
 
 
-def _engrosar_gpu(sis, ncy, ncx, bloq):
+def _engrosar_gpu(sis, ncy, ncx, bloq, hijo=None):
+    """Nivel grueso por aglomeracion. Con `hijo` (el mismo nivel de una jerarquia anterior)
+    escribe en sus arrays y lo devuelve: misma topologia, sin subir indices."""
     xp = sis.xp
     tipo = sis.aP.dtype
-    forma = (ncy, ncx)
-    salida = [xp.empty(forma, dtype=tipo) for _ in range(5)]
-    aCc = xp.zeros(ncx, dtype=tipo) if sis.aC is not None else xp.zeros(1, dtype=tipo)
-    _modulo(tipo).get_function("engrosar")(*_rejilla(ncy * ncx), (
+    lote = sis.aP.shape[:-2]
+    forma = lote + (ncy, ncx)
+    if hijo is not None:
+        salida = [hijo.aP, hijo.aW, hijo.aE, hijo.aS, hijo.aN]
+        aCc = hijo.aC if sis.aC is not None else hijo._cero     # el kernel escribe todo aCc
+    else:
+        salida = [xp.empty(forma, dtype=tipo) for _ in range(5)]
+        aCc = xp.zeros(lote + (ncx,), dtype=tipo) if sis.aC is not None else xp.zeros(1, dtype=tipo)
+    _modulo(tipo).get_function("engrosar")(*_rejilla(ncy * ncx, sis.nb), (
         *salida, aCc, sis.aP, sis.aW, sis.aE, sis.aS, sis.aN,
         sis.aC if sis.aC is not None else aCc,
         *bloq, np.int32(ncy), np.int32(ncx), np.int32(sis.nx),
-        np.int32(sis.aC is not None)))
+        np.int32(sis.aC is not None), np.int32(sis.ny)))
+    if hijo is not None:
+        return hijo
     aP, aW, aE, aS, aN = salida
     # `activo` vacio a proposito: quien sabe que columnas gruesas tienen corte es
     # `jerarquia`, que lo deduce del mapa y llama a `_indices` acto seguido. Sin
@@ -1199,6 +1273,8 @@ def _engrosar(sis, kj, ncy, ki, ncx):
 
     aE = _sumar(xp, idx[:, :-1], sis.aE[:, :-1] * ~mismo_e, forma)
     aW = _sumar(xp, idx[:, 1:], sis.aW[:, 1:] * ~mismo_e, forma)
+    aE += _sumar(xp, idx[:, -1:], sis.aE[:, -1:], forma)  # costura de la malla O
+    aW += _sumar(xp, idx[:, :1], sis.aW[:, :1], forma)
     aN = _sumar(xp, idx[:-1, :], sis.aN[:-1, :] * ~mismo_n[:, None], forma)
     aS = _sumar(xp, idx[1:, :], sis.aS[1:, :] * ~mismo_n[:, None], forma)
 
@@ -1254,10 +1330,10 @@ def jerarquia(sis, minimo=None):
     `celdas_finas / RAZON_GRUESA`.
     """
     if minimo is None:
-        minimo = max(9, sis.aP.size // RAZON_GRUESA)
+        minimo = max(9, sis.ny * sis.nx // RAZON_GRUESA)
     xp = sis.xp
     niveles = [(sis, None, None)]
-    while sis.aP.size > minimo:
+    while sis.ny * sis.nx > minimo:
         kj, ncy = _mapa(sis.ny)
         ki, ncx = _mapa(sis.nx, simetrico=True)
         if ncy * ncx >= sis.ny * sis.nx:
@@ -1279,6 +1355,24 @@ def jerarquia(sis, minimo=None):
             sis = _engrosar(sis, kj, ncy, ki, ncx)
             sis._bloq = None
             niveles.append((sis, kj, ki))
+    return niveles
+
+
+def refrescar(niveles):
+    """Rehace los coeficientes gruesos de `niveles` tras `Sistema.actualizar` del fino.
+
+    Mismos kernels que `jerarquia`, en los mismos arrays: el resultado es bit a bit el de
+    construirla de nuevo.
+    """
+    fino = niveles[0][0]
+    if not fino.gpu:
+        niveles[:] = jerarquia(fino)
+    else:
+        for k in range(1, len(niveles)):
+            padre, hijo = niveles[k - 1][0], niveles[k][0]
+            bloq, _ = hijo._bloq
+            _engrosar_gpu(padre, hijo.ny, hijo.nx, bloq, hijo=hijo)
+    fino._sucio = False
     return niveles
 
 
@@ -1325,18 +1419,19 @@ def ciclo_v(niveles, phi, nivel=0, pre=2, post=2, grueso=4, w=None):
     sis.suavizar(phi, pre)
     sc, kj, ki = niveles[nivel + 1]
     r = sis.residuo(phi)
-    nc = phi.shape[0] if phi.ndim == 3 else 1
+    nc = phi.shape[0] if phi.ndim > sis.aP.ndim else 1
     if sis.gpu and nc == 2:
         bloq, _ = sc._bloq
-        sc.b = xp.empty((2, sc.ny, sc.nx), dtype=phi.dtype)
-        _modulo(phi.dtype).get_function("restringir2")(*_rejilla(sc.ny * sc.nx), (
+        sc.b = xp.empty(phi.shape[:-2] + (sc.ny, sc.nx), dtype=phi.dtype)
+        _modulo(phi.dtype).get_function("restringir2")(*_rejilla(sc.ny * sc.nx, sis.nb), (
             sc.b, r, *bloq, np.int32(sc.ny), np.int32(sc.nx), np.int32(sis.ny),
             np.int32(sis.nx)))
     elif sis.gpu:
         bloq, _ = sc._bloq
-        sc.b = xp.empty((sc.ny, sc.nx), dtype=phi.dtype)
-        _modulo(phi.dtype).get_function("restringir")(*_rejilla(sc.ny * sc.nx), (
-            sc.b, r, *bloq, np.int32(sc.ny), np.int32(sc.nx), np.int32(sis.nx)))
+        sc.b = xp.empty(phi.shape[:-2] + (sc.ny, sc.nx), dtype=phi.dtype)
+        _modulo(phi.dtype).get_function("restringir")(*_rejilla(sc.ny * sc.nx, sis.nb), (
+            sc.b, r, *bloq, np.int32(sc.ny), np.int32(sc.nx), np.int32(sis.nx),
+            np.int32(sis.ny)))
     elif nc == 2:
         idx = kj[:, None] * sc.nx + ki[None, :]
         sc.b = xp.stack([_sumar(xp, idx, x, (sc.ny, sc.nx)) for x in r])
@@ -1346,10 +1441,10 @@ def ciclo_v(niveles, phi, nivel=0, pre=2, post=2, grueso=4, w=None):
     ciclo_v(niveles, e, nivel + 1, pre, post, grueso, w)
 
     if sis.gpu and w is not None:
-        peso = xp.asarray([w], dtype=phi.dtype)
-        _modulo(phi.dtype).get_function("prolongar")(*_rejilla(sis.ny * sis.nx), (
+        peso = _peso_dev(w, phi.dtype)
+        _modulo(phi.dtype).get_function("prolongar")(*_rejilla(sis.ny * sis.nx, sis.nb), (
             phi, e, kj, ki, peso, np.int32(sis.ny), np.int32(sis.nx),
-            np.int32(sc.nx)))
+            np.int32(sc.nx), np.int32(sc.ny)))
         sis.suavizar(phi, post, invertido=True)
         return phi
 
@@ -1364,13 +1459,25 @@ def ciclo_v(niveles, phi, nivel=0, pre=2, post=2, grueso=4, w=None):
         den = (ef * sis.aplicar(ef)).sum(axis=ejes)
         num = (r * ef).sum(axis=ejes)
         peso = xp.clip(num / xp.where(xp.abs(den) > 1e-30, den, 1e-30), 0.5, 4.0)
-        if nc > 1:
-            peso = peso[:, None, None]
+        if peso.ndim:                       # un peso por campo y por plano
+            peso = peso[..., None, None]
     else:
         peso = w
     phi += peso * ef
     sis.suavizar(phi, post, invertido=w is not None)
     return phi
+
+
+_PESOS = {}
+
+
+def _peso_dev(w, tipo):
+    """`[w]` en el dispositivo, subido una vez: el PCG lo pedia en cada nivel de cada ciclo V."""
+    import cupy as cp
+    k = (float(w), np.dtype(tipo).str, cp.cuda.Device().id)
+    if k not in _PESOS:
+        _PESOS[k] = cp.asarray([w], dtype=tipo)
+    return _PESOS[k]
 
 
 def resolver(sis, phi=None, tol=None, ciclos=60, pre=2, post=2, niveles=None,
@@ -1413,6 +1520,10 @@ def resolver(sis, phi=None, tol=None, ciclos=60, pre=2, post=2, niveles=None,
         if k % cada == cada - 1 or k == ciclos - 1:
             hist.append(resid())
             if hist[-1] <= tol:
+                break
+            # Suelo de redondeo: con celdas de aspecto ~1e5 (suelo de `malla_suelo`) el
+            # residuo f64 se clava en ~1e-11 tras un ciclo y seguir gasta los 60 (x8 el paso).
+            if len(hist) > 2 and hist[-1] > 0.9 * hist[-2] and hist[-1] < max(1e-8, 1e3 * tol):
                 break
     utiles = [b / a for a, b in zip(hist[:-1], hist[1:]) if a > 0.0]
     return phi, {"residuos": hist, "ciclos": len(hist) - 1, "vciclos": k + 1,

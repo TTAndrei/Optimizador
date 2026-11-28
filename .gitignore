@@ -122,3 +122,20 @@ RESUMEN.md.tmp
 # Volcado del barrido de variantes de cierre del borde de salida (557 KB): la
 # conclusion esta en el codigo (COLA_TE) y en docs/figuras.
 comparar.json
+
+# fotogramas y controles de la aceleracion (GB); los mp4/png/json si se versionan
+validacion/v21_aceleracion/**/f_*.npz
+validacion/v21_aceleracion/**/Q_*.npy
+validacion/v21_aceleracion/humo/
+dist/
+
+# 2026-11-29: al repo solo va lo que hace falta para usar la app (codigo, docs, geometrias).
+# Lo viejo esta en archivo/ (y en el historial); los resultados de simulacion se quedan en disco.
+archivo/
+# validaciones y campañas: lo ya versionado sigue; lo nuevo se queda en disco
+validacion/
+AnalisisGanador/
+graphify-out/20*/
+docs/figuras/*/
+*.log
+*.pid

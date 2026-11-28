@@ -37,7 +37,11 @@ except ImportError:                             # pragma: no cover
 
 _TIPOS_ARRAY = (np.ndarray,) if _cp is None else (np.ndarray, _cp.ndarray)
 
-__all__ = ["xp_de", "Metrica"]
+__all__ = ["xp_de", "Metrica", "PERIODICO"]
+
+PERIODICO = "periodico"
+"""Valor de `oeste`/`este` en los diccionarios de frontera de la malla O: la cara
+xi 0 y la N-1 son la misma (costura) y separan la celda nx-1 de la 0."""
 
 
 def xp_de(a):
@@ -45,8 +49,10 @@ def xp_de(a):
     return _cp.get_array_module(a) if _cp is not None else np
 
 
-def _pad_i(a, xp):
-    """Replica la primera y ultima columna (indice de celda i)."""
+def _pad_i(a, xp, periodico=False):
+    """Replica la primera y ultima columna (indice de celda i); da la vuelta en O."""
+    if periodico:
+        return xp.concatenate([a[:, -1:], a, a[:, :1]], axis=1)
     return xp.concatenate([a[:, :1], a, a[:, -1:]], axis=1)
 
 
@@ -84,9 +90,19 @@ class Metrica:
     (ADI, splitting direccional) se sostiene solo en los perfiles faciles.
     """
 
-    def __init__(self, X, Y):
+    def __init__(self, X, Y, periodico=False, axisim=False):
+        """`periodico`: malla O, la columna de vertices N-1 repite la 0.
+
+        `axisim`: cuerpo de revolucion alrededor del eje x, con r = |y| sobre la malla
+        entera (las dos mitades). Caras y volumenes van por radian: S*r_cara, J = int r dA.
+        Con eso la divergencia, la conveccion, la difusion y el Poisson son los
+        cilindricos sin tocarlos; lo que no es flujo (el aro) va en `gradiente` y en el
+        Solver. Ninguna celda puede cruzar el eje: la malla tiene que llevarlo como linea.
+        `J2` guarda el area plana.
+        """
         xp = xp_de(X)
         self.xp = xp
+        self.periodico = bool(periodico)
         self.X = X
         self.Y = Y
         self.M, self.N = X.shape
@@ -107,9 +123,26 @@ class Metrica:
                            - xv[..., (k + 1) % 4] * yv[..., k] for k in range(4))
         self.xc = xv.mean(axis=-1)
         self.yc = yv.mean(axis=-1)
+        self.axisim = bool(axisim)
+        if self.axisim:
+            tol = 1e-9 * float(xp.abs(Y).max())
+            cruza = (yv.max(axis=-1) > tol) & (yv.min(axis=-1) < -tol)
+            if bool(cruza.any()):
+                raise ValueError(f"axisim: {int(cruza.sum())} celdas cruzan el eje; la malla "
+                                 "tiene que llevar y = 0 como linea (contorno con vertice en el eje)")
+            R = xp.where(xp.abs(Y) < tol, 0.0, xp.abs(Y))
+            # r medio exacto de un segmento que no cruza el eje
+            self.Sx_xi, self.Sy_xi = (a * 0.5 * (R[1:, :] + R[:-1, :]) for a in (self.Sx_xi, self.Sy_xi))
+            self.Sx_eta, self.Sy_eta = (a * 0.5 * (R[:, 1:] + R[:, :-1]) for a in (self.Sx_eta, self.Sy_eta))
+            # int r dA del cuadrilatero: momento de primer orden exacto (formula del cordon)
+            My = sum((xv[..., k] * yv[..., (k + 1) % 4] - xv[..., (k + 1) % 4] * yv[..., k])
+                     * (yv[..., k] + yv[..., (k + 1) % 4]) for k in range(4)) / 6.0
+            self.J2 = self.J
+            self.signo_y = xp.sign(self.yc)
+            self.J = xp.abs(My) * xp.sign(self.J)
 
         # --- volumen visto desde cada cara (media de las celdas adyacentes) ---
-        Jp_i = _pad_i(self.J, xp)                       # (ny, nx+2)
+        Jp_i = _pad_i(self.J, xp, periodico)                      # (ny, nx+2)
         Jp_j = _pad_j(self.J, xp)                       # (ny+2, nx)
         V_xi = 0.5 * (Jp_i[:, :-1] + Jp_i[:, 1:])       # (ny, N)
         V_eta = 0.5 * (Jp_j[:-1, :] + Jp_j[1:, :])      # (M, nx)
@@ -120,8 +153,8 @@ class Metrica:
         # --- vector de area cruzado, promediado a la cara ---
         # En una cara xi (j,i) las cuatro caras eta vecinas son (j,i-1), (j,i),
         # (j+1,i-1) y (j+1,i); se replica en el borde.
-        Sxe = _pad_i(self.Sx_eta, xp)                   # (M, nx+2)
-        Sye = _pad_i(self.Sy_eta, xp)
+        Sxe = _pad_i(self.Sx_eta, xp, periodico)                  # (M, nx+2)
+        Sye = _pad_i(self.Sy_eta, xp, periodico)
         Sx_eta_f = 0.25 * (Sxe[:-1, :-1] + Sxe[:-1, 1:] + Sxe[1:, :-1] + Sxe[1:, 1:])
         Sy_eta_f = 0.25 * (Sye[:-1, :-1] + Sye[:-1, 1:] + Sye[1:, :-1] + Sye[1:, 1:])
 
@@ -129,6 +162,10 @@ class Metrica:
         Syx = _pad_j(self.Sy_xi, xp)
         Sx_xi_f = 0.25 * (Sxx[:-1, :-1] + Sxx[:-1, 1:] + Sxx[1:, :-1] + Sxx[1:, 1:])
         Sy_xi_f = 0.25 * (Syx[:-1, :-1] + Syx[:-1, 1:] + Syx[1:, :-1] + Syx[1:, 1:])
+
+        # guardados para el gradiente vectorial en cara del compresible (`compresible.py`)
+        self.Sx_eta_f, self.Sy_eta_f, self.Sx_xi_f, self.Sy_xi_f = Sx_eta_f, Sy_eta_f, Sx_xi_f, Sy_xi_f
+        self.V_xi, self.V_eta = V_xi, V_eta
 
         self.a_xi = (self.Sx_xi ** 2 + self.Sy_xi ** 2) / V_xi
         self.b_xi = (self.Sx_xi * Sx_eta_f + self.Sy_xi * Sy_eta_f) / V_xi
@@ -161,6 +198,22 @@ class Metrica:
         """Flujos de cara de un campo de velocidad uniforme."""
         return (u0 * self.Sx_xi + v0 * self.Sy_xi,
                 u0 * self.Sx_eta + v0 * self.Sy_eta)
+
+    def flujo_rotacion(self, omega, x0, y0):
+        """Flujos de cara de la rotacion rigida `omega x (r - r0)`.
+
+        En el punto medio del segmento el flujo de un campo lineal es exacto: por
+        cara vale `-omega/2 * (|r_b|^2 - |r_a|^2)`, que es el area barrida por el
+        segmento al girar, asi que la suma por celda telescopa a cero.
+        """
+        X, Y = self.X - x0, self.Y - y0
+
+        def caras(xm, ym, Sx, Sy):
+            return omega * (-ym * Sx + xm * Sy)
+        return (caras(0.5 * (X[1:] + X[:-1]), 0.5 * (Y[1:] + Y[:-1]),
+                      self.Sx_xi, self.Sy_xi),
+                caras(0.5 * (X[:, 1:] + X[:, :-1]), 0.5 * (Y[:, 1:] + Y[:, :-1]),
+                      self.Sx_eta, self.Sy_eta))
 
     def __repr__(self):
         return (f"Metrica({self.ny}x{self.nx} celdas, "

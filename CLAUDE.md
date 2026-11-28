@@ -12,3 +12,7 @@ Antes de buscar información o contexto, ir al grafo en `graphify-out/`. No hace
 4. **Actualizar** tras cambios de código: `graphify update .` (solo AST, sin LLM). Para docs, papers o imágenes: `/graphify --update`.
 
 El grafo es solo estructura del código. El estado y las decisiones del proyecto están en `RESUMEN.md`, que se lee al inicio de cada sesión.
+
+## Antes de simular
+
+Leer `docs/PROTOCOLO_SIMULACION.md` antes de lanzar cualquier simulación o ante dudas de parámetros: y⁺ < 1 siempre (malla según Re), doble GPU, parada por convergencia, checklists.
